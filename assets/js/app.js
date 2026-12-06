@@ -27,6 +27,7 @@ import {KanbanBoard, FocusDialog} from "./kanban"
 import {ColumnReorder} from "./column_reorder"
 import {ChatScroll, ChatComposer, ChatTimestamp} from "./chat"
 import {initializeSidebar} from "./sidebar"
+import {MentionPicker} from "./mention_picker"
 import {Whiteboard} from "./whiteboard"
 import {MeetingBanner, MeetingRoom} from "./meeting_room"
 import topbar from "../vendor/topbar"
@@ -37,7 +38,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, KanbanBoard, FocusDialog, ColumnReorder, ChatScroll, ChatComposer, ChatTimestamp, Whiteboard, MeetingBanner, MeetingRoom},
+  hooks: {...colocatedHooks, MentionPicker, KanbanBoard, FocusDialog, ColumnReorder, ChatScroll, ChatComposer, ChatTimestamp, Whiteboard, MeetingBanner, MeetingRoom},
 })
 
 // Show progress bar on live navigation and form submits

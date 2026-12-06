@@ -1,5 +1,7 @@
 # Devloom
 
+[Open the Devloom project wiki](docs/README.md) for onboarding, workspace guides, architecture, and operations.
+
 Devloom is the working name for a shared developer workspace: one place to organize work and preserve the discussions and knowledge around it.
 
 Devloom uses Phoenix, LiveView, and PostgreSQL for accounts, separate team workspaces, Kanban boards, shared whiteboards, and persistent team chat.

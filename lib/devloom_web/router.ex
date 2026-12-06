@@ -38,6 +38,7 @@ defmodule DevloomWeb.Router do
     pipe_through [:browser, :require_authenticated_user]
 
     get "/workspaces/:workspace_id/recordings/:id/video", RecordingController, :show
+    get "/workspaces/:workspace_id/doc-images/:id", DocumentationImageController, :show
 
     live_session :authenticated,
       on_mount: [
@@ -47,6 +48,10 @@ defmodule DevloomWeb.Router do
       live "/workspaces", WorkspaceLive
       live "/workspaces/:workspace_id/board", BoardLive
       live "/workspaces/:workspace_id/whiteboard", WhiteboardLive
+      live "/workspaces/:workspace_id/docs", DocumentationLive, :index
+      live "/workspaces/:workspace_id/docs/templates", DocumentationLive, :templates
+      live "/workspaces/:workspace_id/docs/new", DocumentationLive, :new
+      live "/workspaces/:workspace_id/docs/:page_id", DocumentationLive, :show
       live "/workspaces/:workspace_id/chat", ChatLive, :team
       live "/workspaces/:workspace_id/chat/direct/:member_id", ChatLive, :direct
       live "/workspaces/:workspace_id/meetings", MeetingLive

@@ -8,8 +8,10 @@
 @import "./whiteboard.css";
 @import "./meetings.css";
 @import "./recordings.css";
+@import "./documentation.css";
 @source "../css";
 @source "../js";
+@source "../../priv/documentation_templates.json";
 @source "../../lib/devloom_web";
 @source "../../_build/dev/phoenix-colocated/devloom/*/";
 @plugin "../vendor/heroicons";
