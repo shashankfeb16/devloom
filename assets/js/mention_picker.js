@@ -1,0 +1,750 @@
+import {Fragment, Schema, Slice} from "prosemirror-model"
+import {EditorState, Selection} from "prosemirror-state"
+import {EditorView} from "prosemirror-view"
+import {history, undo, redo} from "prosemirror-history"
+import {keymap} from "prosemirror-keymap"
+import {baseKeymap, setBlockType, splitBlockAs, toggleMark} from "prosemirror-commands"
+import {bindDocumentationAppearance} from "./documentation_appearance"
+
+const formatTags = {italic: "em", underline: "u", strike: "s", code: "code", sub: "sub", sup: "sup"}
+const formats = [["strong", "**", "**"], ...Object.entries(formatTags).map(([name, tag]) => [name, `<${tag}>`, `</${tag}>`])]
+const inlineParts = [
+  /\*\*[^*\n]+\*\*/.source,
+  ...Object.values(formatTags).map(tag => `<${tag}>.*?</${tag}>`),
+  /@\{[^{}\s]+@[^{}\s]+\}/.source
+]
+const inlinePattern = new RegExp(`(${inlineParts.join("|")})`, "g")
+
+const line = (tag, rules, attrs = {}) => ({
+  group: "block", content: "inline*", parseDOM: rules.map(tag => ({tag})),
+  toDOM: () => [tag, attrs, 0]
+})
+const listLine = name => ({
+  ...line("div", [`div.dl-${name}`]),
+  attrs: {indent: {default: 0}},
+  toDOM: node => ["div", {class: `dl-${name} dl-indent-${node.attrs.indent}`}, 0]
+})
+const schema = new Schema({
+  nodes: {
+    doc: {content: "block+"},
+    paragraph: line("p", ["p"]),
+    heading: line("h3", ["h1", "h2", "h3"]),
+    bullet: {...listLine("bullet"), parseDOM: [{tag: "li"}, {tag: "div.dl-bullet"}]},
+    numbered: listLine("numbered"),
+    task: listLine("task"),
+    table: {group: "block", content: "table_row+", isolating: true, parseDOM: [{tag: "table"}],
+      toDOM: () => ["div", {class: "dl-editor-table"}, ["table", {class: "dl-body-table"}, ["tbody", 0]]]},
+    table_row: {content: "table_cell+", parseDOM: [{tag: "tr"}], toDOM: () => ["tr", 0]},
+    table_cell: {content: "inline*", isolating: true, parseDOM: [{tag: "td"}, {tag: "th"}], toDOM: () => ["td", 0]},
+    mention: {
+      inline: true, group: "inline", atom: true,
+      attrs: {email: {}},
+      leafText: node => `@{${node.attrs.email}}`,
+      parseDOM: [{tag: "span[data-mention-email]", getAttrs: dom => ({email: dom.dataset.mentionEmail})}],
+      toDOM: node => ["span", {class: "dl-mention", "data-mention-email": node.attrs.email}, `@${node.attrs.email}`]
+    },
+    text: {group: "inline"}
+  },
+  marks: {
+    strong: {parseDOM: [{tag: "strong"}, {tag: "b"}], toDOM: () => ["strong", 0]},
+    ...Object.fromEntries(Object.entries(formatTags).map(([name, tag]) => [
+      name, {parseDOM: [{tag}], toDOM: () => [tag, 0], excludes: name === "sub" || name === "sup" ? "sub sup" : name}
+    ]))
+  }
+})
+
+function readInline(value, marks = []) {
+  return value.split(inlinePattern).filter(Boolean).flatMap(part => {
+    if (/^@\{[^{}\s]+@[^{}\s]+\}$/.test(part)) {
+      return schema.nodes.mention.create({email: part.slice(2, -1)})
+    }
+    for (const [name, open, close] of formats) {
+      if (part.startsWith(open) && part.endsWith(close) && part.length > open.length + close.length) {
+        return readInline(part.slice(open.length, -close.length), [...marks, schema.mark(name)])
+      }
+    }
+    return schema.text(part, marks)
+  })
+}
+const prefixes = {heading: "## ", task: "- [ ] ", bullet: "- ", numbered: "1. "}
+
+function readBody(body) {
+  const blocks = []
+  let rows = []
+  for (const raw of body.split(/\r?\n/)) {
+    if (raw.startsWith("|") && raw.endsWith("|") && raw.length > 1) {
+      const cells = raw.slice(1, -1).split("|").map(cell =>
+        schema.node("table_cell", null, readInline(cell.trim().replaceAll("&#124;", "|"))))
+      rows.push(schema.node("table_row", null, cells))
+      continue
+    }
+    if (rows.length) {
+      blocks.push(schema.node("table", null, rows))
+      rows = []
+    }
+    const list = raw.match(/^( {0,8})(- \[ \] |- |1\. )(.*)$/)
+    if (list) {
+      const [, spaces, prefix, content] = list
+      const type = Object.keys(prefixes).find(key => prefixes[key] === prefix)
+      blocks.push(schema.node(type, {indent: Math.floor(spaces.length / 2)}, readInline(content)))
+    } else {
+      const heading = raw.startsWith(prefixes.heading)
+      blocks.push(schema.node(heading ? "heading" : "paragraph", null, readInline(heading ? raw.slice(3) : raw)))
+    }
+  }
+  if (rows.length) blocks.push(schema.node("table", null, rows))
+  return schema.node("doc", null, blocks)
+}
+
+function writeInline(block) {
+  let value = ""
+  block.forEach(text => {
+    let part = text.type === schema.nodes.mention ? text.type.spec.leafText(text) : text.text
+    for (const [name, open, close] of formats) {
+      if (schema.marks[name].isInSet(text.marks)) part = open + part + close
+    }
+    value += part
+  })
+  return value
+}
+
+function writeBody(doc) {
+  const lines = []
+  doc.forEach((block, _, index) => {
+    if (block.type !== schema.nodes.table) {
+      lines.push("  ".repeat(block.attrs.indent ?? 0) + (prefixes[block.type.name] || "") + writeInline(block))
+      return
+    }
+    if (index && doc.child(index - 1).type === schema.nodes.table) lines.push("")
+    block.forEach(row => {
+      const cells = []
+      row.forEach(cell => cells.push(writeInline(cell).replaceAll("|", "&#124;")))
+      lines.push(`| ${cells.join(" | ")} |`)
+    })
+  })
+  return lines.join("\n")
+}
+
+function blockAt(doc, index) {
+  if (index < 0 || index >= doc.childCount) return null
+  let pos = 0
+  for (let i = 0; i < index; i++) pos += doc.child(i).nodeSize
+  return {index, pos, node: doc.child(index)}
+}
+
+function moveBlock(state, index, direction) {
+  const block = blockAt(state.doc, index)
+  const neighbor = blockAt(state.doc, index + direction)
+  if (!block || !neighbor) return null
+  const start = Math.min(block.pos, neighbor.pos)
+  const end = start + block.node.nodeSize + neighbor.node.nodeSize
+  const nodes = direction < 0 ? [block.node, neighbor.node] : [neighbor.node, block.node]
+  const tr = state.tr.replaceWith(start, end, Fragment.fromArray(nodes))
+  const dest = direction < 0 ? start : start + neighbor.node.nodeSize
+  return tr.setSelection(Selection.near(tr.doc.resolve(dest + 1)))
+}
+
+function deleteBlock(state, index) {
+  const block = blockAt(state.doc, index)
+  if (!block) return null
+  const replacement = state.doc.childCount === 1 ? schema.nodes.paragraph.create() : Fragment.empty
+  const tr = state.tr.replaceWith(block.pos, block.pos + block.node.nodeSize, replacement)
+  return tr.setSelection(Selection.near(tr.doc.resolve(Math.min(block.pos, tr.doc.content.size))))
+}
+
+const insertOptions = [
+  ["table", "▦", "Table", "Organize information in rows and columns"],
+  ["task", "☑", "Action item", "Add an item to a task list"],
+  ["image", "▧", "Image", "Attach an image from your device"],
+  ["mention", "@", "Mention", "Find someone in this workspace"],
+  ["emoji-picker", "☺", "Emoji", "Add an emoji to the page"],
+  ["info", "ⓘ", "Info panel", "Call attention to important information"],
+  ["heading", "H", "Heading", "Start a new section"],
+  ["bullet", "•", "Bulleted list", "Group related items"],
+  ["numbered", "1.", "Numbered list", "Put items in order"],
+  ["contents", "☷", "Table of contents", "Link to the headings on this page"]
+]
+
+function startBlockInsert(state, index) {
+  const block = blockAt(state.doc, index)
+  if (!block) return null
+
+  if (!block.node.isTextblock) {
+    const end = block.pos + block.node.nodeSize
+    const paragraph = schema.nodes.paragraph.create(null, schema.text("/"))
+    const tr = state.tr.insert(end, paragraph)
+    return tr.setSelection(Selection.near(tr.doc.resolve(end + 2)))
+  }
+
+  const {$from, empty} = state.selection
+  const end = block.pos + block.node.nodeSize - 1
+  const pos = empty && $from.index(0) === index ? $from.pos : end
+  const previous = state.doc.resolve(pos).nodeBefore?.text?.slice(-1)
+  const slash = previous && !/\s/.test(previous) ? " /" : "/"
+  const tr = state.tr.insertText(slash, pos)
+  return tr.setSelection(Selection.near(tr.doc.resolve(pos + slash.length)))
+}
+
+export const MentionPicker = {
+  mounted() {
+    const form = this.el.closest("form")
+    const source = form.querySelector("input[name='page[body]']")
+    const toolbar = form.querySelector("#doc-mention-tools")
+    const matches = form.querySelector("#doc-mention-matches")
+    const members = toolbar.querySelector("[data-members]")
+    const blocks = form.querySelector("[data-block-picker]")
+    const writing = this.el.parentElement
+    const controls = writing.querySelector("#doc-block-controls")
+    const blockMenu = writing.querySelector("#doc-block-menu")
+    const selectionBand = writing.querySelector("#doc-block-selection")
+    const plus = controls.querySelector("[data-block-action='insert']")
+    const grip = controls.querySelector("[data-block-action='menu']")
+    let focusedBlock = 0
+    let menuBlock = null
+    let showMoreElements = false
+    const token = state => {
+      const {$from, empty} = state.selection
+      return empty && $from.parent.textBetween(0, $from.parentOffset, "", "\ufffc").match(/(?:^|[\s\ufffc])(@([^\s/{}]*)|\/([^\s@/{}]*))$/u)
+    }
+    const marks = {...schema.marks, bold: schema.marks.strong}
+    const changeIndent = delta => (state, dispatch) => {
+      const {from, to, $from} = state.selection
+      const tr = state.tr
+      const apply = (node, pos) => {
+        if (node.attrs.indent === undefined) return
+        const indent = Math.max(0, Math.min(4, node.attrs.indent + delta))
+        if (indent !== node.attrs.indent) tr.setNodeMarkup(pos, null, {indent})
+      }
+      if (from === to && $from.depth) apply($from.parent, $from.before())
+      else state.doc.nodesBetween(from, to, apply)
+      if (!tr.docChanged) return false
+      dispatch?.(tr)
+      return true
+    }
+    const shortcuts = {
+      "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo,
+      "Mod-b": toggleMark(marks.bold), "Mod-i": toggleMark(marks.italic), "Mod-u": toggleMark(marks.underline),
+      "Mod-Shift-s": toggleMark(marks.strike), "Mod-Shift-m": toggleMark(marks.code),
+      "Mod-Shift-,": toggleMark(marks.sub), "Mod-Shift-.": toggleMark(marks.sup),
+      "Mod-Shift-8": setBlockType(schema.nodes.bullet), "Mod-Shift-7": setBlockType(schema.nodes.numbered),
+      "Mod-Shift-6": setBlockType(schema.nodes.task), Tab: changeIndent(1), "Shift-Tab": changeIndent(-1),
+      Enter: (state, dispatch) => {
+        const block = state.selection.$from.parent
+        if (block.attrs.indent === undefined) return false
+        if (!block.content.size) return setBlockType(schema.nodes.paragraph)(state, dispatch)
+        return splitBlockAs(() => ({type: block.type, attrs: block.attrs}))(state, dispatch)
+      }
+    }
+    let view
+    const blockElement = index => {
+      const block = blockAt(view.state.doc, index)
+      return block && view.nodeDOM(block.pos)
+    }
+    const placeControls = index => {
+      const element = blockElement(index)
+      if (!element?.getBoundingClientRect) return
+      focusedBlock = index
+      const rect = element.getBoundingClientRect()
+      const top = rect.top - writing.getBoundingClientRect().top
+      controls.style.top = `${top}px`
+      blockMenu.style.top = `${top + 6}px`
+      selectionBand.style.top = `${top}px`
+      selectionBand.style.height = `${rect.height}px`
+    }
+    const closeBlockMenu = () => {
+      menuBlock = null
+      blockMenu.hidden = true
+      selectionBand.hidden = true
+      grip.setAttribute("aria-expanded", "false")
+      blockMenu.querySelectorAll("details[open]").forEach(detail => { detail.open = false })
+    }
+    const selectBlock = (index, end = false) => {
+      const block = blockAt(view.state.doc, index)
+      if (!block) return
+      const pos = end ? block.pos + block.node.nodeSize - 1 : block.pos + 1
+      view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(pos), end ? -1 : 1)))
+    }
+    const updateFormatting = state => {
+      const {from, to, empty, $from} = state.selection
+      toolbar.querySelectorAll("[data-command]").forEach(button => {
+        const mark = marks[button.dataset.command]
+        if (!mark) return
+        const active = empty ? mark.isInSet(state.storedMarks || $from.marks()) : state.doc.rangeHasMark(from, to, mark)
+        button.setAttribute("aria-pressed", String(Boolean(active)))
+      })
+    }
+    const insert = (content, marker, asBlock = false) => {
+      const {state} = view
+      const match = token(state)
+      const start = state.selection.from - (match?.[1]?.[0] === marker ? match[1].length : 0)
+      let tr = state.tr.delete(start, state.selection.to)
+      if (asBlock) tr = tr.replaceSelection(new Slice(readBody(content).content, 0, 0))
+      else if (content) tr = tr.insertText(content)
+      view.dispatch(tr.scrollIntoView())
+      view.focus()
+    }
+    const insertTable = (rows, columns) => {
+      const {state} = view
+      const row = `| ${Array(columns).fill("").join(" | ")} |`
+      const table = readBody(Array(rows).fill(row).join("\n")).firstChild
+      const {$from} = state.selection
+      const tr = $from.depth > 1
+        ? state.tr.insert($from.after(1), table)
+        : state.tr.replaceSelectionWith(table, false)
+      const tableStart = tr.mapping.map(state.selection.from, -1)
+      let tablePosition
+      tr.doc.descendants((node, pos) => {
+        if (node === table) tablePosition = pos
+        return tablePosition === undefined
+      })
+      if (tablePosition !== undefined) {
+        const end = tablePosition + table.nodeSize
+        if (end === tr.doc.content.size) tr.insert(end, schema.nodes.paragraph.create())
+      }
+      tr.setSelection(Selection.near(tr.doc.resolve(tablePosition === undefined ? tableStart : tablePosition + 3)))
+      view.dispatch(tr.scrollIntoView())
+      view.focus()
+    }
+    const command = name => {
+      const activeToken = token(view.state)?.[1]?.[0]
+      if (activeToken === "/" && name !== "elements") insert("", "/")
+      const blockType = schema.nodes[name]
+      if (blockType?.isTextblock) setBlockType(blockType)(view.state, view.dispatch)
+      if (marks[name]) toggleMark(marks[name])(view.state, view.dispatch)
+      if (name === "clear-format") {
+        const {state} = view
+        view.dispatch(state.tr.removeMark(state.selection.from, state.selection.to).setStoredMarks([]))
+      }
+      if (name === "undo") undo(view.state, view.dispatch)
+      if (name === "redo") redo(view.state, view.dispatch)
+      if (name === "indent" || name === "outdent") changeIndent(name === "indent" ? 1 : -1)(view.state, view.dispatch)
+      if (name === "elements") {
+        if (activeToken === "/") {
+          view.focus()
+          return suggest(view.state)
+        }
+        const previous = view.state.selection.$from.nodeBefore?.text?.slice(-1)
+        return insert(previous && !/\s/.test(previous) ? " /" : "/")
+      }
+      if (name === "emoji-picker") {
+        const picker = toolbar.querySelector(".dl-emoji-options").closest("details")
+        picker.open = true
+        picker.querySelector("button").focus()
+        return
+      }
+      if (name === "table") return insertTable(2, 2)
+      if (name === "preview") {
+        const preview = form.querySelector(".dl-draft-preview")
+        preview.open = true
+        preview.querySelector("summary").focus()
+        preview.scrollIntoView({block: "nearest"})
+        return
+      }
+      if (name === "info") return insert("> Add your information here", "/", true)
+      if (name === "contents") return insert("[[Table of contents]]", "/", true)
+      if (name === "image") return form.querySelector(".dl-upload input[type=file]").click()
+      if (name === "header-image") return form.querySelector(".dl-title-tools input[type=file]").click()
+      if (name === "mention") {
+        const {$from} = view.state.selection
+        const previous = $from.nodeBefore?.text?.slice(-1)
+        return insert(previous && !/\s/.test(previous) ? " @" : "@")
+      }
+      view.focus()
+    }
+    const addMember = email => {
+      const {state} = view
+      const match = token(state)
+      const start = state.selection.from - (match?.[1]?.[0] === "@" ? match[1].length : 0)
+      const tr = state.tr.replaceWith(start, state.selection.to, [
+        schema.nodes.mention.create({email}), schema.text(" ")
+      ])
+      view.dispatch(tr.scrollIntoView())
+      view.focus()
+    }
+    const hideSuggestions = () => {
+      matches.replaceChildren()
+      matches.hidden = true
+      plus.setAttribute("aria-expanded", "false")
+      delete matches.dataset.mode
+    }
+    const suggest = state => {
+      hideSuggestions()
+      const match = token(state)
+      if (!match) return
+      const isMention = match[1][0] === "@"
+      const query = (match[2] ?? match[3]).toLowerCase()
+      const ownEmail = members.dataset.currentEmail
+      const options = Array.from(members.options).filter(o => o.value)
+      const ownOption = options.find(o => o.value === ownEmail)
+      const people = ownOption ? [ownOption, ...options.filter(o => o !== ownOption)] : options
+      const list = isMention
+        ? people.map(o => ({label: o.dataset.name, detail: o.value, run: () => addMember(o.value)}))
+        : [
+            ...insertOptions.map(([name, icon, label, detail]) => ({label, detail, icon, name, run: () => command(name)})),
+            ...Array.from(blocks.options).filter(o => o.value).map(o => ({
+              label: o.text, detail: "Workspace block template", icon: "▤", run: () => insert(o.dataset.content, "/", true)
+            }))
+          ]
+      const results = list.filter(({label, name, detail}) =>
+        label.toLowerCase().includes(query) || name?.includes(query) || (isMention && detail.toLowerCase().includes(query)))
+      const fullList = !isMention && (showMoreElements || Boolean(query))
+      const items = isMention ? matches : document.createElement("div")
+      if (!isMention) {
+        items.className = "dl-element-results"
+        matches.append(items)
+      }
+      for (const {label, run, detail, icon} of fullList ? results : results.slice(0, isMention ? 8 : 7)) {
+        const button = document.createElement("button")
+        button.type = "button"
+        const name = document.createElement("span")
+        name.textContent = label
+        button.append(name)
+        button.classList.add(isMention ? "dl-person-option" : "dl-element-option")
+        if (isMention) {
+          const avatar = document.createElement("span")
+          avatar.className = "dl-mention-avatar"
+          avatar.setAttribute("aria-hidden", "true")
+          avatar.textContent = label.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("")
+          button.prepend(avatar)
+        } else {
+          const symbol = document.createElement("span")
+          symbol.className = "dl-element-icon"
+          symbol.setAttribute("aria-hidden", "true")
+          symbol.textContent = icon
+          button.prepend(symbol)
+        }
+        const caption = document.createElement("small")
+        caption.textContent = detail
+        button.append(caption)
+        button.addEventListener("click", run)
+        items.append(button)
+      }
+      if (isMention) {
+        const heading = document.createElement("div")
+        heading.className = "dl-mention-heading"
+        heading.textContent = matches.childElementCount ? "People" : "No workspace members found"
+        matches.firstElementChild?.classList.add("is-first")
+        matches.prepend(heading)
+        const directory = document.createElement("a")
+        directory.href = members.dataset.membersUrl
+        directory.className = "dl-mention-directory"
+        directory.textContent = "+  Workspace members"
+        matches.append(directory)
+      } else if (!results.length) {
+        items.textContent = "No matching elements"
+      } else if (!fullList && results.length > 7) {
+        const more = document.createElement("button")
+        more.type = "button"
+        more.className = "dl-element-more"
+        more.textContent = "⋯  View more"
+        more.addEventListener("click", () => {
+          showMoreElements = true
+          suggest(view.state)
+          matches.querySelectorAll(".dl-element-option")[7]?.focus()
+        })
+        matches.append(more)
+      }
+      if (!isMention) {
+        matches.dataset.mode = "elements"
+        items.firstElementChild?.classList.add("is-first")
+        plus.setAttribute("aria-expanded", "true")
+      }
+      if (!matches.childElementCount) return
+      const caret = view.coordsAtPos(state.selection.from - match[1].length)
+      const area = matches.parentElement.getBoundingClientRect()
+      const width = Math.min(area.width, 360)
+      matches.style.left = `${Math.max(0, Math.min(area.width - width, caret.left - area.left))}px`
+      matches.style.top = `${caret.bottom - area.top + 6}px`
+      matches.hidden = false
+      if (!isMention) {
+        const room = window.innerHeight - caret.bottom - 62
+        items.style.maxHeight = `clamp(140px, ${room}px, 470px)`
+      }
+      if (isMention && matches.getBoundingClientRect().bottom > window.innerHeight - 12 && caret.top > matches.offsetHeight + 12) {
+        matches.style.top = `${caret.top - area.top - matches.offsetHeight - 6}px`
+      }
+    }
+    view = new EditorView(this.el, {
+      state: EditorState.create({schema, doc: readBody(source.value), plugins: [history(), keymap(shortcuts), keymap(baseKeymap)]}),
+      attributes: {role: "textbox", "aria-label": "Content", "aria-multiline": "true"},
+      nodeViews: {
+        mention(node) {
+          const dom = document.createElement("span")
+          const {email} = node.attrs
+          const member = Array.from(members.options).find(o => o.value === email)
+          dom.className = "dl-mention"
+          dom.dataset.mentionEmail = email
+          dom.textContent = `@${member?.dataset.name || email}`
+          dom.title = email
+          return {dom}
+        }
+      },
+      clipboardTextParser: text => Slice.maxOpen(readBody(text).content),
+      handleKeyDown: (_view, event) => {
+        if (event.key === "Escape") hideSuggestions()
+        const first = matches.querySelector("button")
+        if (event.key === "Enter" && first) {
+          first.click()
+          return true
+        }
+        if (event.key === "ArrowDown" && first) {
+          first.focus()
+          return true
+        }
+        return false
+      },
+      dispatchTransaction: tr => {
+        const next = view.state.apply(tr)
+        view.updateState(next)
+        if (tr.docChanged) {
+          closeBlockMenu()
+          source.value = writeBody(next.doc)
+          source.dispatchEvent(new Event("input", {bubbles: true}))
+        }
+        if (menuBlock === null) placeControls(next.selection.$from.index(0))
+        suggest(next)
+        updateFormatting(next)
+      }
+    })
+    this.view = view
+    this.listeners = new AbortController()
+    const options = {signal: this.listeners.signal}
+    bindDocumentationAppearance(form, options)
+    updateFormatting(view.state)
+    placeControls(0)
+    writing.addEventListener("pointermove", event => {
+      if (!blockMenu.hidden || !matches.hidden || controls.contains(event.target)) return
+      const children = Array.from(view.dom.children)
+      const block = children.findIndex(element => {
+        const rect = element.getBoundingClientRect()
+        return event.clientY >= rect.top && event.clientY <= rect.bottom
+      })
+      if (block >= 0) placeControls(block)
+    }, options)
+    controls.addEventListener("focusin", () => placeControls(focusedBlock), options)
+    writing.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !blockMenu.hidden) {
+        event.preventDefault()
+        closeBlockMenu()
+        grip.focus()
+      }
+    }, options)
+    const openBlockMenu = () => {
+      if (!blockMenu.hidden) return closeBlockMenu()
+      const block = blockAt(view.state.doc, focusedBlock)
+      if (!block) return
+      hideSuggestions()
+      menuBlock = block.index
+      placeControls(block.index)
+      blockMenu.querySelector("[data-block-action='move-up']").disabled = block.index === 0
+      blockMenu.querySelector("[data-block-action='move-down']").disabled = block.index === view.state.doc.childCount - 1
+      const copy = blockMenu.querySelector("[data-block-action='copy']")
+      copy.disabled = !form.querySelector("[data-copy-link]:enabled") || !block.node.textContent.trim()
+      const format = blockMenu.querySelector("summary")
+      format.parentElement.hidden = !block.node.isTextblock
+      const templates = blockMenu.querySelector("[data-block-templates]")
+      templates.replaceChildren()
+      for (const option of Array.from(blocks.options).filter(option => option.value)) {
+        const button = document.createElement("button")
+        button.type = "button"
+        button.dataset.blockTemplate = option.dataset.content
+        button.textContent = option.text
+        templates.append(button)
+      }
+      templates.parentElement.hidden = !templates.childElementCount
+      blockMenu.hidden = false
+      grip.setAttribute("aria-expanded", "true")
+      selectionBand.hidden = false
+      const area = writing.getBoundingClientRect()
+      const top = blockMenu.getBoundingClientRect().top
+      if (top + blockMenu.offsetHeight > window.innerHeight - 12 && top > blockMenu.offsetHeight + 12) {
+        blockMenu.style.top = `${top - area.top - blockMenu.offsetHeight - 12}px`
+      }
+      blockMenu.querySelector("details:not([hidden]) > summary, button:not([disabled])[data-block-action]").focus()
+    }
+    const menus = Array.from(form.querySelectorAll(".dl-toolbar-menu"))
+    const closeMenus = target => {
+      for (const menu of menus) {
+        if (!menu.contains(target)) menu.open = false
+      }
+    }
+    const closeOutside = target => {
+      closeMenus(target)
+      if (!blockMenu.contains(target) && !grip.contains(target)) closeBlockMenu()
+      if (!writing.contains(target) && !target.closest("[data-command='elements']")) hideSuggestions()
+    }
+    document.addEventListener("pointerdown", event => closeOutside(event.target), options)
+    document.addEventListener("focusin", event => closeOutside(event.target), options)
+    form.addEventListener("keydown", event => {
+      if (event.key !== "Escape") return
+      const menu = event.target.closest(".dl-toolbar-menu[open]")
+      if (menu) {
+        menu.open = false
+        menu.querySelector("summary").focus()
+      }
+    }, options)
+    const tableGrid = toolbar.querySelector(".dl-table-grid")
+    const tableCells = Array.from(tableGrid.querySelectorAll("button"))
+    const tableSize = toolbar.querySelector("[data-table-size]")
+    const highlightTable = cell => {
+      if (!cell?.matches("[data-table-row]")) return
+      const row = Number(cell.dataset.tableRow)
+      const col = Number(cell.dataset.tableCol)
+      tableSize.textContent = `${col} × ${row}`
+      for (const candidate of tableCells) {
+        candidate.classList.toggle("is-selected", Number(candidate.dataset.tableRow) <= row && Number(candidate.dataset.tableCol) <= col)
+        candidate.tabIndex = candidate === cell ? 0 : -1
+      }
+    }
+    tableGrid.addEventListener("pointerover", event => highlightTable(event.target), options)
+    tableGrid.addEventListener("focusin", event => highlightTable(event.target), options)
+    tableGrid.addEventListener("keydown", event => {
+      const offset = {ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0]}[event.key]
+      if (!offset) return
+      event.preventDefault()
+      const row = Number(event.target.dataset.tableRow) + offset[0]
+      const col = Number(event.target.dataset.tableCol) + offset[1]
+      tableGrid.querySelector(`[data-table-row="${row}"][data-table-col="${col}"]`)?.focus()
+    }, options)
+    highlightTable(tableCells[0])
+    matches.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        hideSuggestions()
+        view.focus()
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault()
+        const choices = Array.from(matches.querySelectorAll("button,a"))
+        const next = choices.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1)
+        choices[next]?.focus()
+      }
+    }, options)
+    form.addEventListener("focusout", event => {
+      if (event.relatedTarget && !matches.parentElement.contains(event.relatedTarget)) hideSuggestions()
+    }, options)
+    matches.addEventListener("mousedown", event => { if (event.target.closest("button")) event.preventDefault() }, options)
+    form.addEventListener("mousedown", e => { if (e.target.closest("[data-command],button[data-content],[data-table-row],[data-emoji],[data-block-action='insert']")) e.preventDefault() }, options)
+    form.addEventListener("click", async e => {
+      const button = e.target.closest("button")
+      const action = button?.dataset.blockAction
+      if (action === "insert") {
+        const index = focusedBlock
+        closeBlockMenu()
+        showMoreElements = false
+        const {state} = view
+        const alreadyAtSlash = state.selection.$from.index(0) === index && token(state)?.[1]?.[0] === "/"
+        if (!alreadyAtSlash) {
+          const tr = startBlockInsert(state, index)
+          if (!tr) return
+          view.dispatch(tr.scrollIntoView())
+        }
+        view.focus()
+        suggest(view.state)
+        return
+      }
+      if (action === "menu") return openBlockMenu()
+      if (button && blockMenu.contains(button) && menuBlock !== null) {
+        const index = menuBlock
+        const block = blockAt(view.state.doc, index)
+        closeBlockMenu()
+        if (!block) return
+        if (action === "copy") {
+          const text = blockElement(index)?.textContent?.trim().replace(/\s+/g, " ").slice(0, 120)
+          if (text) {
+            const url = new URL(location.href)
+            url.hash = `:~:text=${encodeURIComponent(text).replaceAll("-", "%2D")}`
+            try { await navigator.clipboard.writeText(url.href) }
+            catch { window.prompt("Copy link to block", url.href) }
+          }
+        } else if (action === "delete" || action?.startsWith("move-")) {
+          const tr = action === "delete" ? deleteBlock(view.state, index)
+            : moveBlock(view.state, index, action === "move-up" ? -1 : 1)
+          if (tr) view.dispatch(tr.scrollIntoView())
+        } else if (button.dataset.blockFormat) {
+          selectBlock(index)
+          setBlockType(schema.nodes[button.dataset.blockFormat])(view.state, view.dispatch)
+        } else if (button.dataset.blockTemplate) {
+          const end = block.pos + block.node.nodeSize
+          const start = block.node.isTextblock && !block.node.content.size ? block.pos : end
+          const content = readBody(button.dataset.blockTemplate).content
+          const tr = view.state.tr.replaceWith(start, end, content)
+          tr.setSelection(Selection.near(tr.doc.resolve(start + 1)))
+          view.dispatch(tr.scrollIntoView())
+        }
+        view.focus()
+        return
+      }
+      const menu = button?.closest(".dl-toolbar-menu")
+      if (menu && (!menu.classList.contains("dl-appearance-menu") || button.dataset.command)) menu.open = false
+      if (button?.dataset.tableRow) insertTable(Number(button.dataset.tableRow), Number(button.dataset.tableCol))
+      if (button?.dataset.emoji) insert(button.dataset.emoji)
+      if (button?.dataset.command) {
+        if (button.dataset.command === "elements") showMoreElements = false
+        command(button.dataset.command)
+      }
+      if (button?.dataset.content) insert(button.dataset.content, null, true)
+      if (button?.matches("[data-share],[data-copy-link]")) {
+        try {
+          if (button.hasAttribute("data-share") && navigator.share) {
+            await navigator.share({url: location.href})
+            return
+          }
+          await navigator.clipboard.writeText(location.href)
+          const status = form.querySelector("[data-copy-status]")
+          status.textContent = "Page link copied"
+          status.classList.add("dl-copy-feedback")
+          clearTimeout(this.copyFeedback)
+          this.copyFeedback = setTimeout(() => status.classList.remove("dl-copy-feedback"), 2200)
+        } catch (error) {
+          if (error.name !== "AbortError") window.prompt("Copy page link", location.href)
+        }
+      }
+    }, options)
+    const listen = form.querySelector("[data-listen]")
+    if ("speechSynthesis" in window && "SpeechSynthesisUtterance" in window) {
+      const status = form.querySelector("[data-listen-status]")
+      const reset = () => {
+        this.speaking = false
+        listen.setAttribute("aria-pressed", "false")
+        listen.querySelector("span:last-child").textContent = "Listen"
+      }
+      listen.hidden = false
+      listen.addEventListener("click", () => {
+        if (this.speaking) {
+          speechSynthesis.cancel()
+          reset()
+          return
+        }
+        const title = form.querySelector("[name='page[title]']").value
+        const text = [title, view.dom.innerText].filter(value => value.trim()).join(". ")
+        if (!text) {
+          status.textContent = "Add text to listen to the draft."
+          return
+        }
+        status.textContent = ""
+        const utterance = new SpeechSynthesisUtterance(text)
+        utterance.lang = document.documentElement.lang || "en"
+        utterance.onend = reset
+        utterance.onerror = reset
+        this.speaking = true
+        listen.setAttribute("aria-pressed", "true")
+        listen.querySelector("span:last-child").textContent = "Stop"
+        speechSynthesis.speak(utterance)
+      }, options)
+    }
+    form.addEventListener("change", e => {
+      if (!e.target.matches("select")) return
+      if (e.target.matches("[data-style]")) return command(e.target.value)
+      if (e.target.matches("[data-block-picker],[data-template-picker]") && e.target.value) {
+        insert(e.target.selectedOptions[0].dataset.content, null, true)
+        e.target.value = ""
+      }
+    }, options)
+  },
+  destroyed() {
+    if (this.speaking) speechSynthesis.cancel()
+    clearTimeout(this.copyFeedback)
+    this.listeners.abort()
+    this.view.destroy()
+  }
+}

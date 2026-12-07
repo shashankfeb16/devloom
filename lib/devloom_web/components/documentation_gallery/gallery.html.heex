@@ -1,0 +1,170 @@
+<section class="dl-gallery" id="template-gallery">
+  <h1>Templates</h1>
+  <nav class="dl-tabs" aria-label="Template type">
+    <button
+      :for={tab <- ["page", "block"]}
+      aria-current={@tab == tab && "page"}
+      phx-click="gallery-tab"
+      phx-value-tab={tab}
+    >{String.capitalize(tab)}</button>
+  </nav>
+  <div class="dl-gallery-tools">
+    <details class="dl-menu">
+      <summary>
+        <.icon name="hero-square-3-stack-3d" class="size-4" /> {@workspace.name}
+        <.icon name="hero-chevron-down" class="size-4" />
+      </summary>
+      <div>
+        <.link :for={space <- @spaces} navigate={~p"/workspaces/#{space.id}/docs/templates"}>{space.name}</.link>
+      </div>
+    </details>
+    <button class="dl-outline" phx-click="manage-templates">{if @manage,
+      do: "Close management",
+      else: "Manage templates"}</button>
+  </div>
+  <section :if={@manage} class="dl-manage">
+    <h2>{if @editing, do: "Edit workspace template", else: "Create a workspace template"}</h2>
+    <form
+      id={if @editing, do: "template-edit-#{@editing.key}", else: "template-create"}
+      phx-submit="create-template"
+    >
+      <input
+        name="name"
+        value={@editing && @editing.name}
+        placeholder="Template name"
+        aria-label="Template name"
+        maxlength="100"
+        required
+      />
+      <select name="type" aria-label="Template type"><option value="page">Page</option><option
+        value="block"
+        selected={@editing && @editing.type == "block"}
+      >
+        Block
+      </option></select>
+      <textarea
+        name="body"
+        placeholder="Template content"
+        aria-label="Template content"
+        required
+        maxlength="20000"
+      >{@editing && @editing.body}</textarea>
+      <button class="dl-primary">Save template</button>
+    </form>
+    <div :for={t <- Enum.filter(@catalog, &(&1[:user_id] == @user_id))} class="dl-manage-row">
+      {t.name}
+      <button phx-click="edit-template" phx-value-key={t.key}>Edit</button>
+      <button
+        phx-click="delete-template"
+        phx-value-key={t.key}
+        data-confirm="Delete this workspace template?"
+      >Delete</button>
+    </div>
+  </section>
+  <div class="dl-filters">
+    <form id="template-search" phx-change="filter-templates" phx-submit="filter-templates">
+      <.icon name="hero-magnifying-glass" class="size-4" />
+      <input
+        type="search"
+        name="q"
+        value={@term}
+        placeholder="Find template"
+        aria-label="Search templates"
+      />
+    </form>
+    <% categories =
+      @catalog |> Enum.filter(&(&1.type == @tab)) |> Enum.map(& &1.category) |> Enum.uniq() %>
+    <button
+      :for={
+        cat <- [
+          "My Templates",
+          "Featured",
+          "Starred"
+          | Enum.filter(
+              ["Popular", "Customer Support", "Design", "Documentation", "Finance"],
+              &(&1 in categories)
+            )
+        ]
+      }
+      class="dl-chip"
+      aria-pressed={@category == cat}
+      phx-click="gallery-category"
+      phx-value-category={cat}
+    >
+      <span :if={cat in ["My Templates", "Featured", "Starred", "Popular"]}>{%{"My Templates" => "★","Featured" => "🏆","Starred" => "☆","Popular" => "🔥"}[cat]}</span>{cat}<small :if={
+        cat in categories
+      }>{Enum.count(@catalog, &(&1.type == @tab and &1.category == cat))}</small>
+    </button>
+    <details class="dl-menu">
+      <summary aria-label="More categories">⌄</summary><div>
+        <button
+          :for={cat <- ["All" | categories]}
+          phx-click="gallery-category"
+          phx-value-category={cat}
+        >{cat}</button>
+      </div>
+    </details>
+    <form id="template-sort" phx-change="gallery-sort">
+      <select name="sort" aria-label="Sort templates"><option selected={@sort == "Recommended"}>
+        Recommended
+      </option><option selected={@sort == "Name"}>Name</option></select>
+    </form>
+  </div>
+  <% items = Templates.visible(@catalog, @tab, @category, @term, @sort, @stars, @user_id) %>
+  <p class="dl-count">
+    Displaying
+    <strong>{length(items)}</strong> {if length(items) == 1, do: "template", else: "templates"}{if @category !=
+                                                                                                     "All",
+                                                                                                   do:
+                                                                                                     " · #{@category}"}.
+  </p>
+  <div class="dl-cards">
+    <article :for={t <- items} id={"template-#{t.key}"} class="dl-card">
+      <div class="dl-card-top">
+        <span class={"dl-glyph #{t.color}"}><.icon name={t.icon} class="size-6" /></span>
+        <button
+          type="button"
+          class="dl-star"
+          aria-label={"Star #{t.name}"}
+          aria-pressed={t.key in @stars}
+          phx-click="star-template"
+          phx-value-key={t.key}
+        >{if t.key in @stars, do: "★", else: "☆"}</button>
+      </div>
+      <button class="dl-card-title" phx-click="preview-template" phx-value-key={t.key}>{t.name}</button>
+      <footer>
+        <span>{t.category}</span><.link
+          class="dl-use"
+          patch={~p"/workspaces/#{@workspace.id}/docs/new?template=#{t.key}"}
+        >Use</.link>
+      </footer>
+    </article>
+  </div>
+  <p :if={items == []}>No matching templates. Choose another category or search term.</p>
+  <div :if={@preview} class="dl-backdrop">
+    <section
+      role="dialog"
+      aria-modal="true"
+      aria-label="Template preview"
+      class="dl-preview"
+      phx-window-keydown="close-preview"
+      phx-key="Escape"
+    >
+      <header>
+        <h2>{@preview.name}</h2><button phx-click="close-preview" aria-label="Close preview">✕</button>
+      </header>
+      <p>{@preview.category} · {String.capitalize(@preview.type)} template</p>
+      <div :for={line <- String.split(@preview.body, "\n")}>
+        <%= if String.starts_with?(line,"## ") do %>
+          <h3>{String.trim_leading(line, "## ")}</h3>
+        <% else %>
+          {line}
+        <% end %>
+      </div>
+      <.link
+        class="dl-primary"
+        patch={~p"/workspaces/#{@workspace.id}/docs/new?template=#{@preview.key}"}
+      >Use template</.link>
+    </section>
+  </div>
+</section>

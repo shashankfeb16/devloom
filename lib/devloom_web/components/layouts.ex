@@ -29,6 +29,14 @@ defmodule DevloomWeb.Layouts do
     """
   end
 
+  def app(%{active_view: "docs"} = assigns) do
+    ~H"""
+    <a href="#main-content" class="skip-link">Skip to content</a>
+    {render_slot(@inner_block)}
+    <.flash_group flash={@flash} />
+    """
+  end
+
   def app(assigns) do
     assigns = assign(assigns, :workspace, assigns.current_scope.workspace)
 
@@ -112,6 +120,15 @@ defmodule DevloomWeb.Layouts do
           class={@active_view == "whiteboard" && "active"}
         >
           <.icon name="hero-pencil-square" class="size-4" />Whiteboard
+        </.link>
+        <.link
+          :if={@workspace}
+          id="mobile-nav-docs"
+          navigate={~p"/workspaces/#{@workspace.id}/docs"}
+          class={@active_view == "docs" && "active"}
+          aria-current={@active_view == "docs" && "page"}
+        >
+          <.icon name="hero-book-open" class="size-4" />Documentation
         </.link>
         <.link
           :if={@workspace}
@@ -256,10 +273,17 @@ defmodule DevloomWeb.Layouts do
           >
             <.icon name="hero-user-group" class="size-[18px]" /><span>Members &amp; invites</span>
           </.link>
-          <div class="sidebar-rule"></div>
-          <div class="planned-nav-item" aria-disabled="true" title="Documentation — coming soon">
-            <.icon name="hero-book-open" class="size-[18px]" /><span>Documentation</span><small>Soon</small>
-          </div>
+          <.link
+            :if={@workspace}
+            id="nav-docs"
+            navigate={~p"/workspaces/#{@workspace.id}/docs"}
+            class={["nav-item", "workspace-chat-link", @active_view == "docs" && "active"]}
+            aria-current={@active_view == "docs" && "page"}
+            aria-label="Documentation"
+            title="Documentation"
+          >
+            <.icon name="hero-book-open" class="size-[18px]" /><span>Documentation</span>
+          </.link>
         </nav>
         <div class="sidebar-bottom">
           <div class="workspace-note">
@@ -313,6 +337,7 @@ defmodule DevloomWeb.Layouts do
 
   defp view_title("chat"), do: "Chat"
   defp view_title("whiteboard"), do: "Whiteboard"
+  defp view_title("docs"), do: "Documentation"
   defp view_title("members"), do: "Members"
   defp view_title("meetings"), do: "Meetings"
   defp view_title("recordings"), do: "Recordings"
