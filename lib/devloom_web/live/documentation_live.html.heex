@@ -5,50 +5,6 @@
   active_view="docs"
 >
   <div class="dl-shell">
-    <header class="dl-top">
-      <div class="dl-brand">
-        <button aria-label="Toggle sidebar" phx-click={JS.toggle(to: "#docs-sidebar")}><.icon
-          name="hero-bars-3"
-          class="size-5"
-        /></button><.link navigate={~p"/workspaces"}><img src={~p"/images/logo.svg"} alt="" />
-        Devloom</.link>
-      </div>
-      <nav class="dl-searchbar" aria-label="Workspace search">
-        <form id="doc-search" phx-change="search" phx-submit="search">
-          <.icon name="hero-magnifying-glass" class="size-5" /><input
-            type="search"
-            name="q"
-            value={@query}
-            placeholder="Search"
-            aria-label="Search workspace pages"
-          />
-        </form>
-        <div :if={String.trim(@query) != ""} class="dl-results">
-          <% groups = sections(@pages, @query) %>
-          <p :if={groups == []}>No matching pages.</p>
-          <div :for={group <- groups}>
-            <small>{hd(group).section}</small>
-            <.link :for={item <- group} patch={~p"/workspaces/#{@workspace.id}/docs/#{item.id}"}>{item.title}</.link>
-          </div>
-        </div>
-      </nav>
-      <details class="dl-menu dl-create">
-        <summary class="dl-primary">＋ Create</summary><div>
-          <.link patch={~p"/workspaces/#{@workspace.id}/docs/templates"}><.icon name="hero-document-duplicate" />
-          Start from template</.link>
-          <.link patch={~p"/workspaces/#{@workspace.id}/docs/new"} id="new-doc"><.icon name="hero-document-text" />
-          Page</.link>
-        </div>
-      </details>
-      <details class="dl-menu dl-account">
-        <summary aria-label="Account menu">{String.first(@current_scope.user.name)}</summary><div>
-          <strong>{@current_scope.user.name}</strong><.link
-            href={~p"/users/log_out"}
-            method="delete"
-          >Sign out</.link>
-        </div>
-      </details>
-    </header>
     <div class="dl-workarea">
       <aside id="docs-sidebar" class="dl-rail">
         <nav aria-label="Documentation navigation">
@@ -100,6 +56,52 @@
         <.link class="dl-invite dl-outline" navigate={~p"/workspaces/#{@workspace.id}/members"}>Workspace members</.link>
       </aside>
       <main id="main-content" class={["dl-main", @live_action == :templates && "dl-gallery-bg"]}>
+        <div class="dl-actions">
+          <button
+            id="docs-mobile-toggle"
+            type="button"
+            class="dl-mobile-toggle"
+            aria-label="Documentation navigation"
+            aria-controls="docs-sidebar"
+            aria-expanded="false"
+            phx-click={
+              JS.toggle_class("dl-rail-mobile-open", to: "#docs-sidebar")
+              |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+            }
+          >
+            <.icon name="hero-bars-3" class="size-5" />
+          </button>
+          <nav class="dl-searchbar" aria-label="Workspace search">
+            <form id="doc-search" phx-change="search" phx-submit="search">
+              <.icon name="hero-magnifying-glass" class="size-5" /><input
+                type="search"
+                name="q"
+                value={@query}
+                placeholder="Search"
+                aria-label="Search workspace pages"
+              />
+            </form>
+            <div :if={String.trim(@query) != ""} class="dl-results">
+              <% groups = sections(@pages, @query) %>
+              <p :if={groups == []}>No matching pages.</p>
+              <div :for={group <- groups}>
+                <small>{hd(group).section}</small>
+                <.link
+                  :for={item <- group}
+                  patch={~p"/workspaces/#{@workspace.id}/docs/#{item.id}"}
+                >{item.title}</.link>
+              </div>
+            </div>
+          </nav>
+          <details class="dl-menu dl-create">
+            <summary class="dl-primary">＋ Create</summary><div>
+              <.link patch={~p"/workspaces/#{@workspace.id}/docs/templates"}><.icon name="hero-document-duplicate" />
+              Start from template</.link>
+              <.link patch={~p"/workspaces/#{@workspace.id}/docs/new"} id="new-doc"><.icon name="hero-document-text" />
+              Page</.link>
+            </div>
+          </details>
+        </div>
         <div
           :if={@active_meeting}
           id="workspace-meeting-banner"
@@ -153,6 +155,40 @@
             </section>
           </div>
         </section>
+        <header :if={@page && !@form} class="dl-reader-bar">
+          <div class="dl-reader-bar-title">
+            <.icon name="hero-document-text" /><span>{@page.title}</span>
+          </div>
+          <div class="dl-page-actions">
+            <span class="dl-published-label">Published · Revision {@page.revision}</span>
+            <button type="button" class="button" id="edit-doc" phx-click="edit"><.icon name="hero-pencil-square" />
+            Edit</button>
+            <button type="button" class="button" data-reader-copy aria-label="Copy page link"><.icon name="hero-link" />
+            Share</button>
+            <details
+              id="published-page-actions"
+              class="dl-toolbar-menu dl-actions-menu"
+              phx-click-away={JS.remove_attribute("open", to: "#published-page-actions")}
+              phx-window-keydown={JS.remove_attribute("open", to: "#published-page-actions")}
+              phx-key="Escape"
+            >
+              <summary aria-label="More page actions">
+                <.icon name="hero-ellipsis-horizontal" />
+              </summary><div class="dl-toolbar-popover">
+                <button
+                  class="button button-danger"
+                  id="delete-doc"
+                  type="button"
+                  phx-click="delete"
+                  phx-value-id={@page.id}
+                  phx-value-revision={@page.revision}
+                  data-confirm={"Permanently delete “#{@page.title}” from this workspace?"}
+                >Delete</button>
+              </div>
+            </details>
+            <span class="sr-only" role="status" data-reader-copy-status></span>
+          </div>
+        </header>
         <article
           :if={@page && !@form}
           id="doc-reader"
@@ -174,35 +210,24 @@
             src={~p"/workspaces/#{@workspace.id}/doc-images/#{image.id}"}
             alt={image.name}
           />
-          <div class="flex items-start justify-between gap-4">
-            <div class="dl-reader-title-container">
-              <p class="mb-1 text-sm text-slate-600">{@page.section}</p>
-              <h2 class="dl-reader-title text-3xl font-semibold tracking-tight">
-                {@page.emoji} {@page.title}
-              </h2>
-              <span :if={@page.status} class="dl-status" data-tone={status_tone(@page.status)}>{@page.status}</span>
-              <p class="mt-2 text-sm text-slate-500">
-                Revision {@page.revision} · Updated {Calendar.strftime(
-                  @page.updated_at,
-                  "%d %b %Y"
-                )}
-              </p>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <button class="button" id="edit-doc" phx-click="edit">Edit</button>
-              <button
-                class="button button-danger"
-                id="delete-doc"
-                type="button"
-                phx-click="delete"
-                phx-value-id={@page.id}
-                phx-value-revision={@page.revision}
-                data-confirm={"Permanently delete “#{@page.title}” from this workspace?"}
-              >Delete</button>
-            </div>
+          <div class="dl-reader-title-container">
+            <h2 class="dl-reader-title">{@page.emoji} {@page.title}</h2>
+            <span :if={@page.status} class="dl-status" data-tone={status_tone(@page.status)}>{@page.status}</span>
           </div>
-          <.written_body body={@page.body} members={@members} />
-          <figure :for={image <- @images} :if={!image.header} class="mt-6">
+          <div class="dl-byline dl-reader-byline">
+            <span><.icon name="hero-book-open" /> {reading_minutes(@page.body)} min read</span>
+            <span>Updated {Calendar.strftime(@page.updated_at, "%d %b %Y")}</span>
+          </div>
+          <.written_body
+            body={@page.body}
+            members={@members}
+            inline_images={inline_images(@workspace, @images)}
+          />
+          <figure
+            :for={image <- @images}
+            :if={!image.header and is_nil(image.inline_key)}
+            class="mt-6"
+          >
             <img
               src={~p"/workspaces/#{@workspace.id}/doc-images/#{image.id}"}
               alt={image.name}
@@ -222,241 +247,245 @@
           data-title-align={@form[:title_alignment].value}
         >
           <.input type="hidden" field={@form[:section]} />
-          <div class="dl-editor-header">
-            <h2 class="text-xl font-semibold">
-              <.icon name="hero-document-text" /> {if @form[:title].value in [nil, ""],
-                do: "Untitled",
-                else: @form[:title].value}
-            </h2><div class="dl-page-actions">
-              <button
-                class="button button-primary"
-                disabled={!!@conflict}
-                phx-disable-with="Saving…"
-              >{if @page.id, do: "Update", else: "Publish"}</button>
-              <.link
-                class="dl-action-close"
-                patch={
-                  if @page.id,
-                    do: ~p"/workspaces/#{@workspace.id}/docs/#{@page.id}",
-                    else: ~p"/workspaces/#{@workspace.id}/docs"
-                }
-              >Close</.link>
-              <div class="dl-share-actions">
+          <div class="dl-editor-chrome">
+            <div class="dl-editor-header">
+              <h2 class="text-xl font-semibold">
+                <.icon name="hero-document-text" /> {if @form[:title].value in [nil, ""],
+                  do: "Untitled",
+                  else: @form[:title].value}
+              </h2><div class="dl-page-actions">
                 <button
-                  type="button"
-                  data-share
-                  disabled={!@page.id}
-                  title={if @page.id, do: "Share page", else: "Publish to share"}
-                >
-                  <.icon name="hero-arrow-up-on-square" /> Share
-                </button>
-                <button
-                  type="button"
-                  data-copy-link
-                  disabled={!@page.id}
-                  aria-label="Copy page link"
-                  title="Copy page link"
-                >
-                  <.icon name="hero-link" />
-                </button>
-              </div>
-              <details class="dl-toolbar-menu dl-actions-menu">
-                <summary aria-label="More page actions" title="More page actions">
-                  <.icon name="hero-ellipsis-horizontal" />
-                </summary>
-                <div class="dl-toolbar-popover">
-                  <button type="button" data-command="preview"><.icon name="hero-eye" />
-                  Preview draft</button>
-                </div>
-              </details>
-              <span class="sr-only" role="status" data-copy-status></span>
-            </div>
-          </div>
-          <div
-            id="doc-mention-tools"
-            class="dl-format"
-            role="toolbar"
-            aria-label="Page formatting"
-          >
-            <div class="dl-tool-group">
-              <select data-style aria-label="Paragraph style"><option value="paragraph">
-                Normal text
-              </option><option value="heading">Heading</option></select>
-              <button
-                :for={
-                  {cmd, icon, label} <- [
-                    {"bold", "hero-bold", "Bold"},
-                    {"underline", "hero-underline", "Underline"},
-                    {"italic", "hero-italic", "Italic"}
-                  ]
-                }
-                type="button"
-                data-command={cmd}
-                aria-label={label}
-                title={label}
-              ><.icon name={icon} /></button>
-              <details class="dl-toolbar-menu">
-                <summary aria-label="More formatting" title="More formatting">
-                  <.icon name="hero-chevron-down" />
-                </summary>
-                <div class="dl-toolbar-popover dl-format-options">
+                  class="button button-primary"
+                  disabled={!!@conflict}
+                  phx-disable-with="Saving…"
+                >{if @page.id, do: "Update", else: "Publish"}</button>
+                <.link
+                  class="dl-action-close"
+                  patch={
+                    if @page.id,
+                      do: ~p"/workspaces/#{@workspace.id}/docs/#{@page.id}",
+                      else: ~p"/workspaces/#{@workspace.id}/docs"
+                  }
+                >Close</.link>
+                <div class="dl-share-actions">
                   <button
-                    :for={
-                      {command, symbol, label, shortcut} <- [
-                        {"bold", "B", "Bold", "Ctrl+B"},
-                        {"italic", "𝘐", "Italic", "Ctrl+I"},
-                        {"underline", "U̲", "Underline", "Ctrl+U"},
-                        {"strike", "S̶", "Strikethrough", "Ctrl+Shift+S"},
-                        {"code", "</>", "Code", "Ctrl+Shift+M"},
-                        {"sub", "X₁", "Subscript", "Ctrl+Shift+,"},
-                        {"sup", "X¹", "Superscript", "Ctrl+Shift+."}
-                      ]
-                    }
                     type="button"
-                    data-command={command}
-                    aria-pressed="false"
+                    data-share
+                    disabled={!@page.id}
+                    title={if @page.id, do: "Share page", else: "Publish to share"}
                   >
-                    <span aria-hidden="true">{symbol}</span><span>{label}</span><kbd>{shortcut}</kbd>
+                    <.icon name="hero-arrow-up-on-square" /> Share
                   </button>
-                  <button type="button" data-command="clear-format"><span aria-hidden="true">×</span>
-                  Clear formatting</button>
-                </div>
-              </details>
-            </div>
-            <div class="dl-tool-group">
-              <button
-                :for={
-                  {cmd, icon, label} <- [
-                    {"bullet", "hero-list-bullet", "Bulleted list"},
-                    {"numbered", "hero-numbered-list", "Numbered list"}
-                  ]
-                }
-                type="button"
-                data-command={cmd}
-                aria-label={label}
-                title={label}
-              ><.icon name={icon} /></button>
-              <details class="dl-toolbar-menu">
-                <summary aria-label="List options" title="List options">
-                  <.icon name="hero-chevron-down" />
-                </summary>
-                <div class="dl-toolbar-popover dl-format-options">
                   <button
-                    :for={
-                      {cmd, icon, label, shortcut} <- [
-                        {"bullet", "hero-list-bullet", "Bulleted list", "Ctrl+Shift+8"},
-                        {"numbered", "hero-numbered-list", "Numbered list", "Ctrl+Shift+7"},
-                        {"task", "hero-check-circle", "Task list", "Ctrl+Shift+6"},
-                        {"outdent", "hero-chevron-left", "Outdent", "Shift+Tab"},
-                        {"indent", "hero-chevron-right", "Indent", "Tab"}
-                      ]
-                    }
                     type="button"
-                    data-command={cmd}
+                    data-copy-link
+                    disabled={!@page.id}
+                    aria-label="Copy page link"
+                    title="Copy page link"
                   >
-                    <.icon name={icon} /><span>{label}</span><kbd>{shortcut}</kbd>
+                    <.icon name="hero-link" />
                   </button>
                 </div>
-              </details>
-            </div>
-            <div class="dl-tool-group">
-              <button
-                :for={
-                  {cmd, icon, label} <- [
-                    {"task", "hero-check-circle", "Task list"},
-                    {"image", "hero-photo", "Attach image"},
-                    {"mention", "hero-at-symbol", "Mention someone"},
-                    {"info", "hero-information-circle", "Info panel"},
-                    {"contents", "hero-list-bullet", "Table of contents"}
-                  ]
-                }
-                type="button"
-                data-command={cmd}
-                aria-label={label}
-                title={label}
-              ><.icon name={icon} /></button>
-              <details class="dl-toolbar-menu">
-                <summary aria-label="Insert emoji" title="Insert emoji">
-                  <.icon name="hero-face-smile" />
-                </summary>
-                <div class="dl-toolbar-popover dl-emoji-options">
-                  <button
-                    :for={
-                      {emoji, label} <- [
-                        {"😀", "Smile"},
-                        {"👍", "Thumbs up"},
-                        {"💡", "Idea"},
-                        {"🚀", "Rocket"},
-                        {"✅", "Check"},
-                        {"🎉", "Celebration"}
-                      ]
-                    }
-                    type="button"
-                    data-emoji={emoji}
-                    aria-label={label}
-                  >{emoji}</button>
-                </div>
-              </details>
-              <button
-                type="button"
-                data-command="table"
-                aria-label="Insert a 2 by 2 table"
-                title="Insert a table"
-              ><.icon name="hero-table-cells" /></button>
-              <details class="dl-toolbar-menu">
-                <summary aria-label="Choose table size" title="Choose table size">
-                  <.icon name="hero-chevron-down" />
-                </summary>
-                <div class="dl-toolbar-popover dl-table-picker">
-                  <div class="dl-table-grid" role="group" aria-label="Table dimensions">
-                    <button
-                      :for={{row, col} <- for row <- 1..5, col <- 1..10, do: {row, col}}
-                      type="button"
-                      data-table-row={row}
-                      data-table-col={col}
-                      aria-label={"#{row} rows by #{col} columns"}
-                      tabindex={if row == 1 and col == 1, do: "0", else: "-1"}
-                    ></button>
+                <details class="dl-toolbar-menu dl-actions-menu">
+                  <summary aria-label="More page actions" title="More page actions">
+                    <.icon name="hero-ellipsis-horizontal" />
+                  </summary>
+                  <div class="dl-toolbar-popover">
+                    <button type="button" data-command="preview"><.icon name="hero-eye" />
+                    Preview draft</button>
                   </div>
-                  <output data-table-size>1 × 1</output>
-                </div>
-              </details>
-              <button
-                type="button"
-                data-command="elements"
-                aria-label="Insert elements"
-                title="Insert elements"
-              ><.icon name="hero-plus" /></button>
+                </details>
+                <span class="sr-only" role="status" data-copy-status></span>
+              </div>
             </div>
-            <div class="dl-tool-group">
-              <button
-                :for={
-                  {cmd, icon, label} <- [
-                    {"undo", "hero-arrow-uturn-left", "Undo"},
-                    {"redo", "hero-arrow-uturn-right", "Redo"}
-                  ]
-                }
-                type="button"
-                data-command={cmd}
-                aria-label={label}
-                title={label}
-              ><.icon name={icon} /></button>
-            </div>
-            <select
-              data-members
-              data-current-email={@current_scope.user.email}
-              data-members-url={~p"/workspaces/#{@workspace.id}/members"}
-              hidden
-              aria-label="Workspace members"
-            ><option value="">
-              @ Mention
-            </option><option
-              :for={member <- @members}
-              value={member.user.email}
-              data-name={member.user.name}
+            <div
+              id="doc-mention-tools"
+              class="dl-format"
+              role="toolbar"
+              aria-label="Page formatting"
             >
-              {member.user.name} · {member.user.email}
-            </option></select>
+              <div class="dl-tool-group">
+                <select data-style aria-label="Paragraph style"><option value="paragraph">
+                  Normal text
+                </option><option value="heading">Heading</option><option value="code_block">
+                  Code block
+                </option></select>
+                <button
+                  :for={
+                    {cmd, icon, label} <- [
+                      {"bold", "hero-bold", "Bold"},
+                      {"underline", "hero-underline", "Underline"},
+                      {"italic", "hero-italic", "Italic"}
+                    ]
+                  }
+                  type="button"
+                  data-command={cmd}
+                  aria-label={label}
+                  title={label}
+                ><.icon name={icon} /></button>
+                <details class="dl-toolbar-menu">
+                  <summary aria-label="More formatting" title="More formatting">
+                    <.icon name="hero-chevron-down" />
+                  </summary>
+                  <div class="dl-toolbar-popover dl-format-options">
+                    <button
+                      :for={
+                        {command, symbol, label, shortcut} <- [
+                          {"bold", "B", "Bold", "Ctrl+B"},
+                          {"italic", "𝘐", "Italic", "Ctrl+I"},
+                          {"underline", "U̲", "Underline", "Ctrl+U"},
+                          {"strike", "S̶", "Strikethrough", "Ctrl+Shift+S"},
+                          {"code", "</>", "Code", "Ctrl+Shift+M"},
+                          {"sub", "X₁", "Subscript", "Ctrl+Shift+,"},
+                          {"sup", "X¹", "Superscript", "Ctrl+Shift+."}
+                        ]
+                      }
+                      type="button"
+                      data-command={command}
+                      aria-pressed="false"
+                    >
+                      <span aria-hidden="true">{symbol}</span><span>{label}</span><kbd>{shortcut}</kbd>
+                    </button>
+                    <button type="button" data-command="clear-format"><span aria-hidden="true">×</span>
+                    Clear formatting</button>
+                  </div>
+                </details>
+              </div>
+              <div class="dl-tool-group">
+                <button
+                  :for={
+                    {cmd, icon, label} <- [
+                      {"bullet", "hero-list-bullet", "Bulleted list"},
+                      {"numbered", "hero-numbered-list", "Numbered list"}
+                    ]
+                  }
+                  type="button"
+                  data-command={cmd}
+                  aria-label={label}
+                  title={label}
+                ><.icon name={icon} /></button>
+                <details class="dl-toolbar-menu">
+                  <summary aria-label="List options" title="List options">
+                    <.icon name="hero-chevron-down" />
+                  </summary>
+                  <div class="dl-toolbar-popover dl-format-options">
+                    <button
+                      :for={
+                        {cmd, icon, label, shortcut} <- [
+                          {"bullet", "hero-list-bullet", "Bulleted list", "Ctrl+Shift+8"},
+                          {"numbered", "hero-numbered-list", "Numbered list", "Ctrl+Shift+7"},
+                          {"task", "hero-check-circle", "Task list", "Ctrl+Shift+6"},
+                          {"outdent", "hero-chevron-left", "Outdent", "Shift+Tab"},
+                          {"indent", "hero-chevron-right", "Indent", "Tab"}
+                        ]
+                      }
+                      type="button"
+                      data-command={cmd}
+                    >
+                      <.icon name={icon} /><span>{label}</span><kbd>{shortcut}</kbd>
+                    </button>
+                  </div>
+                </details>
+              </div>
+              <div class="dl-tool-group">
+                <button
+                  :for={
+                    {cmd, icon, label} <- [
+                      {"task", "hero-check-circle", "Task list"},
+                      {"image", "hero-photo", "Attach image"},
+                      {"mention", "hero-at-symbol", "Mention someone"},
+                      {"info", "hero-information-circle", "Info panel"},
+                      {"contents", "hero-list-bullet", "Table of contents"}
+                    ]
+                  }
+                  type="button"
+                  data-command={cmd}
+                  aria-label={label}
+                  title={label}
+                ><.icon name={icon} /></button>
+                <details class="dl-toolbar-menu">
+                  <summary aria-label="Insert emoji" title="Insert emoji">
+                    <.icon name="hero-face-smile" />
+                  </summary>
+                  <div class="dl-toolbar-popover dl-emoji-options">
+                    <button
+                      :for={
+                        {emoji, label} <- [
+                          {"😀", "Smile"},
+                          {"👍", "Thumbs up"},
+                          {"💡", "Idea"},
+                          {"🚀", "Rocket"},
+                          {"✅", "Check"},
+                          {"🎉", "Celebration"}
+                        ]
+                      }
+                      type="button"
+                      data-emoji={emoji}
+                      aria-label={label}
+                    >{emoji}</button>
+                  </div>
+                </details>
+                <button
+                  type="button"
+                  data-command="table"
+                  aria-label="Insert a 2 by 2 table"
+                  title="Insert a table"
+                ><.icon name="hero-table-cells" /></button>
+                <details class="dl-toolbar-menu">
+                  <summary aria-label="Choose table size" title="Choose table size">
+                    <.icon name="hero-chevron-down" />
+                  </summary>
+                  <div class="dl-toolbar-popover dl-table-picker">
+                    <div class="dl-table-grid" role="group" aria-label="Table dimensions">
+                      <button
+                        :for={{row, col} <- for row <- 1..5, col <- 1..10, do: {row, col}}
+                        type="button"
+                        data-table-row={row}
+                        data-table-col={col}
+                        aria-label={"#{row} rows by #{col} columns"}
+                        tabindex={if row == 1 and col == 1, do: "0", else: "-1"}
+                      ></button>
+                    </div>
+                    <output data-table-size>1 × 1</output>
+                  </div>
+                </details>
+                <button
+                  type="button"
+                  data-command="elements"
+                  aria-label="Insert elements"
+                  title="Insert elements"
+                ><.icon name="hero-plus" /></button>
+              </div>
+              <div class="dl-tool-group">
+                <button
+                  :for={
+                    {cmd, icon, label} <- [
+                      {"undo", "hero-arrow-uturn-left", "Undo"},
+                      {"redo", "hero-arrow-uturn-right", "Redo"}
+                    ]
+                  }
+                  type="button"
+                  data-command={cmd}
+                  aria-label={label}
+                  title={label}
+                ><.icon name={icon} /></button>
+              </div>
+              <select
+                data-members
+                data-current-email={@current_scope.user.email}
+                data-members-url={~p"/workspaces/#{@workspace.id}/members"}
+                hidden
+                aria-label="Workspace members"
+              ><option value="">
+                @ Mention
+              </option><option
+                :for={member <- @members}
+                value={member.user.email}
+                data-name={member.user.name}
+              >
+                {member.user.name} · {member.user.email}
+              </option></select>
+            </div>
           </div>
           <div class="dl-page-content">
             <div class="dl-title-area">
@@ -724,6 +753,10 @@
                 @current_scope.user.name
               )}</span>
               <span>By {@current_scope.user.name}</span>
+              <% minutes = reading_minutes(@form[:body].value || "") %>
+              <span :if={minutes} class="dl-read-time">
+                <.icon name="hero-book-open" /> {minutes} min read
+              </span>
               <button
                 type="button"
                 data-listen
@@ -780,6 +813,7 @@
                       {type, label} <- [
                         {"paragraph", "Normal text"},
                         {"heading", "Heading"},
+                        {"code_block", "Code block"},
                         {"bullet", "Bulleted list"},
                         {"numbered", "Numbered list"},
                         {"task", "Task list"}
@@ -808,8 +842,19 @@
                 id={"writing-surface-#{@editor_key}"}
                 phx-hook="MentionPicker"
                 phx-update="ignore"
+                data-inline-images={Jason.encode!(inline_images(@workspace, @images))}
               >
               </div>
+              <input
+                type="file"
+                data-body-image-input
+                accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+                multiple
+                hidden
+                aria-label="Insert images in the document"
+              />
+              <p data-body-image-status role="status" class="empty:hidden text-sm text-slate-600">
+              </p>
               <div
                 id="doc-mention-matches"
                 phx-update="ignore"
@@ -823,27 +868,34 @@
               class="dl-upload"
               data-empty={
                 @uploads.images.entries == [] and
-                  !Enum.any?(@images, &(!&1.header and &1.id not in @removed)) and
-                  !Enum.any?(@staged, &(!&1.header)) and upload_errors(@uploads.images) == []
+                  !Enum.any?(
+                    @images,
+                    &(!&1.header and is_nil(&1.inline_key) and &1.id not in @removed)
+                  ) and
+                  !Enum.any?(@staged, &(!&1.header and is_nil(&1.inline_key))) and
+                  upload_errors(@uploads.images) == []
               }
               phx-drop-target={@uploads.images.ref}
               open={
                 @uploads.images.entries != [] or
-                  Enum.any?(@images, &(!&1.header and &1.id not in @removed)) or
-                  Enum.any?(@staged, &(!&1.header))
+                  Enum.any?(
+                    @images,
+                    &(!&1.header and is_nil(&1.inline_key) and &1.id not in @removed)
+                  ) or
+                  Enum.any?(@staged, &(!&1.header and is_nil(&1.inline_key)))
               }
             >
               <summary><.icon name="hero-paper-clip" /> Attachments</summary>
               <label>
                 <.icon name="hero-arrow-up-tray" /> Drop images here or choose files
-                <span class="text-sm font-normal text-slate-600">PNG, JPEG or WebP · 2 MB each · up to 8 per page</span>
+                <span class="text-sm font-normal text-slate-600">PNG, JPEG, WebP, SVG or GIF · 10 MB each · up to 8 per page</span>
                 <.live_file_input upload={@uploads.images} />
               </label>
               <p :for={error <- upload_errors(@uploads.images)} role="alert">
                 {upload_message(error)}
               </p>
               <div :for={entry <- @uploads.images.entries}>
-                {entry.client_name}
+                {elem(inline_image_name(entry.client_name, :images), 1)}
                 <span :for={error <- upload_errors(@uploads.images, entry)} role="alert">{upload_message(
                   error
                 )}</span>
@@ -854,7 +906,10 @@
                   phx-value-ref={entry.ref}
                 >Remove</button>
               </div>
-              <div :for={{image, index} <- Enum.with_index(@staged)} :if={!image.header}>
+              <div
+                :for={{image, index} <- Enum.with_index(@staged)}
+                :if={!image.header and is_nil(image.inline_key)}
+              >
                 {image.name}
                 <button
                   type="button"
@@ -863,7 +918,10 @@
                   phx-value-index={index}
                 >Remove</button>
               </div>
-              <div :for={image <- @images} :if={!image.header and image.id not in @removed}>
+              <div
+                :for={image <- @images}
+                :if={!image.header and is_nil(image.inline_key) and image.id not in @removed}
+              >
                 {image.name}
                 <button
                   type="button"
@@ -926,22 +984,32 @@
               <span :if={@form[:status].value not in [nil, ""]} class="dl-status">{@form[:status].value}</span><.written_body
                 body={@form[:body].value || ""}
                 members={@members}
+                inline_images={
+                  inline_images(
+                    @workspace,
+                    Enum.reject(@images, &(&1.id in @removed)),
+                    @staged,
+                    @uploads.images.entries
+                  )
+                }
               />
               <img
                 :for={image <- @images}
-                :if={!image.header and image.id not in @removed}
+                :if={!image.header and is_nil(image.inline_key) and image.id not in @removed}
                 src={~p"/workspaces/#{@workspace.id}/doc-images/#{image.id}"}
                 alt={image.name}
               />
               <img
                 :for={image <- @staged}
-                :if={!image.header}
+                :if={!image.header and is_nil(image.inline_key)}
                 src={"data:#{image.mime};base64,#{Base.encode64(image.bytes)}"}
                 alt={image.name}
               />
               <.live_img_preview
                 :for={entry <- @uploads.images.entries}
-                :if={entry.valid?}
+                :if={
+                  entry.valid? and is_nil(elem(inline_image_name(entry.client_name, :images), 0))
+                }
                 entry={entry}
                 alt={entry.client_name}
               />

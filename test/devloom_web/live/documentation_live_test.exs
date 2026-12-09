@@ -7,6 +7,55 @@ defmodule DevloomWeb.DocumentationLiveTest do
 
   setup %{conn: conn}, do: setup_workspace(conn)
 
+  test "SVG and GIF uploads larger than the old limit survive publishing", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, view, _} = live(conn, "/workspaces/#{scope.workspace.id}/docs/new")
+
+    svg =
+      "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><!--" <>
+        String.duplicate(" ", 2_000_000) <> "--><rect width=\"10\" height=\"10\"/></svg>"
+
+    gif = Base.decode64!("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+
+    view
+    |> file_input("#doc-editor", :header_image, [
+      %{name: "cover.svg", content: svg, type: "image/svg+xml"}
+    ])
+    |> render_upload("cover.svg")
+
+    view
+    |> file_input("#doc-editor", :images, [
+      %{name: "animation.gif", content: gif, type: "image/gif"}
+    ])
+    |> render_upload("animation.gif")
+
+    view |> form("#doc-editor", page: %{title: "More image formats"}) |> render_submit()
+    [page] = Documentation.list_pages(scope)
+    images = Documentation.list_images(scope, page.id)
+    assert length(images) == 2
+
+    for {name, mime, bytes} <- [
+          {"cover.svg", "image/svg+xml", svg},
+          {"animation.gif", "image/gif", gif}
+        ] do
+      image = Enum.find(images, &(&1.name == name))
+      src = "/workspaces/#{scope.workspace.id}/doc-images/#{image.id}"
+      assert has_element?(view, "#doc-reader img[src='#{src}']")
+      response = get(conn, src)
+      assert response(response, 200) == bytes
+      assert get_resp_header(response, "content-type") == [mime]
+
+      assert get_resp_header(response, "content-security-policy") ==
+               ["sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"]
+    end
+
+    view |> element("#edit-doc") |> render_click()
+    assert has_element?(view, ".dl-draft-preview img[alt='cover.svg']")
+    assert has_element?(view, ".dl-draft-preview img[alt='animation.gif']")
+  end
+
   test "gallery previews and applies templates, remembers stars, and manages workspace blocks", %{
     conn: conn,
     scope: scope
@@ -128,8 +177,35 @@ defmodule DevloomWeb.DocumentationLiveTest do
     workspace: workspace
   } do
     {:ok, board, _} = live(conn, board_path(conn))
+
+    assert has_element?(
+             board,
+             ".workspace-topbar .breadcrumb [aria-current='page']",
+             "Team board"
+           )
+
     {:ok, directory, _} = board |> element("#nav-docs") |> render_click() |> follow_redirect(conn)
+    assert has_element?(directory, ".workspace-topbar .brand", "devloom")
+
+    assert has_element?(
+             directory,
+             ".workspace-topbar .breadcrumb [aria-current='page']",
+             "Documentation"
+           )
+
+    assert has_element?(directory, ".workspace-topbar #board-live-status", "Live sync")
+    assert has_element?(directory, ".workspace-topbar #sign-out", "Sign out")
+
+    assert has_element?(
+             directory,
+             ".workspace-topbar #sidebar-toggle[aria-controls='docs-sidebar']"
+           )
+
+    assert has_element?(directory, ".dl-actions #doc-search")
+    assert has_element?(directory, ".dl-actions #new-doc")
+    refute has_element?(directory, ".workspace-topbar #doc-search, .workspace-topbar #new-doc")
     directory |> element("#new-doc") |> render_click()
+    assert has_element?(directory, ".workspace-topbar .breadcrumb", "Documentation")
 
     directory
     |> form("#doc-editor", page: %{title: "Deploy"})
@@ -157,6 +233,75 @@ defmodule DevloomWeb.DocumentationLiveTest do
     assert has_element?(view, "#doc-reader h2", "Release guide")
     view |> form("#doc-search", q: "unmatched") |> render_change()
     assert has_element?(view, "nav", "No matching pages.")
+  end
+
+  test "images and formatted content keep their order through preview, publish, and edit", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, view, _} = live(conn, "/workspaces/#{scope.workspace.id}/docs/new")
+    key = String.duplicate("a", 32)
+
+    png =
+      Base.decode64!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhmQAAAAASUVORK5CYII="
+      )
+
+    body =
+      "# Getting started\n**Before**\n[[image:#{key}]]\nAfter\n| Header | Value |\n| --- | --- |\n| Count | 2 |\n```jsx\n  <Example />\n  next()\n```\n![Diagram](https://example.test/diagram.png)\n<code>npm install</code>\nRun <code>npm test</code> next\n1. First\n2. Second\n\n- \n**Recovered bullet**\n- [React guide](https://example.test/guide)\n- <a href=\"https%3A%2F%2Fexample.test%2Fapi\">**API docs**</a>\n---\nFooter"
+
+    view |> form("#doc-editor") |> render_change(%{page: %{body: body}})
+
+    view
+    |> file_input("#doc-editor", :images, [
+      %{name: "devloom-inline-#{key}--screenshot.png", content: png, type: "image/png"}
+    ])
+    |> render_upload("devloom-inline-#{key}--screenshot.png")
+
+    assert has_element?(
+             view,
+             ".dl-draft-preview .dl-written-body p + figure img[alt='screenshot.png']"
+           )
+
+    assert has_element?(view, ".dl-byline .dl-read-time", "1 min read")
+
+    view |> form("#doc-editor", page: %{title: "Getting started"}) |> render_submit()
+    assert has_element?(view, "#doc-reader .dl-written-body h2", "Getting started")
+    assert has_element?(view, "#doc-reader .dl-written-body p + figure + p", "After")
+    assert has_element?(view, "#doc-reader .dl-written-body pre code", "<Example />")
+
+    assert has_element?(
+             view,
+             "#doc-reader .dl-numbered-code + figure img[src='https://example.test/diagram.png'][alt='Diagram'][referrerpolicy='no-referrer']"
+           )
+
+    assert has_element?(view, "#doc-reader .dl-written-body ol li:nth-child(2)", "Second")
+    assert has_element?(view, "#doc-reader .dl-written-body ul li strong", "Recovered bullet")
+    assert has_element?(view, "#doc-reader .dl-code-numbers", "2")
+    assert has_element?(view, "#doc-reader figure + .dl-numbered-code pre code", "npm install")
+    assert has_element?(view, "#doc-reader p code", "npm test")
+
+    assert has_element?(
+             view,
+             "#doc-reader li a[href='https://example.test/guide']",
+             "React guide"
+           )
+
+    assert has_element?(
+             view,
+             "#doc-reader li a[href='https://example.test/api'] strong",
+             "API docs"
+           )
+
+    assert has_element?(view, "#doc-reader hr.dl-doc-divider + p", "Footer")
+    refute has_element?(view, "#doc-reader > figure")
+    [page] = Documentation.list_pages(scope)
+    [image] = Documentation.list_images(scope, page.id)
+    assert image.inline_key == key
+
+    view |> element("#edit-doc") |> render_click()
+    view |> form("#doc-editor") |> render_submit(%{page: %{body: "Before\nAfter"}})
+    assert Documentation.list_images(scope, page.id) == []
   end
 
   test "title details and a header image appear in the draft and on the published page", %{

@@ -122,14 +122,14 @@ defmodule DevloomWeb.DocumentationLive do
        members: Devloom.Workspaces.list_members(scope)
      )
      |> allow_upload(:images,
-       accept: ~w(.jpg .jpeg .png .webp),
+       accept: ~w(.jpg .jpeg .png .webp .svg .gif),
        max_entries: 8,
-       max_file_size: 2_000_000
+       max_file_size: 10_000_000
      )
      |> allow_upload(:header_image,
-       accept: ~w(.jpg .jpeg .png .webp),
+       accept: ~w(.jpg .jpeg .png .webp .svg .gif),
        max_entries: 1,
-       max_file_size: 2_000_000
+       max_file_size: 10_000_000
      )}
   end
 
@@ -297,7 +297,14 @@ defmodule DevloomWeb.DocumentationLive do
     header = consume_images(socket, :header_image)
 
     {old_header, attachments} = Enum.split_with(socket.assigns.staged, & &1.header)
-    attachments = attachments ++ Enum.reject(uploaded, &is_nil/1)
+    inline_keys = Documentation.inline_image_keys(attrs["body"])
+
+    attachments =
+      Enum.filter(
+        attachments ++ Enum.reject(uploaded, &is_nil/1),
+        &(is_nil(&1.inline_key) or &1.inline_key in inline_keys)
+      )
+
     header_images = if match?([%{}], header), do: header, else: old_header
     attrs = if header_images != [], do: Map.put(attrs, "cover_preset", ""), else: attrs
 
@@ -356,27 +363,49 @@ defmodule DevloomWeb.DocumentationLive do
     consume_uploaded_entries(socket, upload, fn %{path: path}, entry ->
       bytes = File.read!(path)
       mime = image_type(bytes)
+      {key, name} = inline_image_name(entry.client_name, upload)
 
       {:ok,
        if mime do
          %{
-           name: String.slice(entry.client_name, 0, 200),
+           name: String.slice(name, 0, 200),
            bytes: bytes,
            mime: mime,
-           header: upload == :header_image
+           header: upload == :header_image,
+           inline_key: key
          }
        end}
     end)
   end
 
+  defp inline_image_name(filename, :images) do
+    case Regex.run(~r/\Adevloom-inline-([a-f0-9]{32})--(.+)\z/s, filename) do
+      [_, key, name] -> {key, name}
+      _ -> {nil, filename}
+    end
+  end
+
+  defp inline_image_name(filename, _upload), do: {nil, filename}
+
   defp image_type(<<137, 80, 78, 71, 13, 10, 26, 10, _::binary>>), do: "image/png"
   defp image_type(<<255, 216, 255, _::binary>>), do: "image/jpeg"
   defp image_type(<<"RIFF", _::32, "WEBP", _::binary>>), do: "image/webp"
-  defp image_type(_), do: nil
+  defp image_type(<<"GIF87a", _::binary>>), do: "image/gif"
+  defp image_type(<<"GIF89a", _::binary>>), do: "image/gif"
 
-  defp upload_message(:too_large), do: "This image exceeds 2 MB."
+  defp image_type(bytes) do
+    if String.valid?(bytes) &&
+         Regex.match?(
+           ~r/\A\x{FEFF}?\s*(?:<\?xml\s[^?]*\?>\s*)?(?:<!--.*?-->\s*)*<svg(?:\s|>)/su,
+           bytes
+         ),
+       do: "image/svg+xml",
+       else: nil
+  end
+
+  defp upload_message(:too_large), do: "This image exceeds 10 MB."
   defp upload_message(:too_many_files), do: "Select up to eight images."
-  defp upload_message(_), do: "Choose a PNG, JPEG, or WebP file."
+  defp upload_message(_), do: "Choose a PNG, JPEG, WebP, SVG, or GIF file."
 
   defp save_page(socket, scope, page, attrs) do
     case Documentation.save(
@@ -387,13 +416,14 @@ defmodule DevloomWeb.DocumentationLive do
            socket.assigns.removed
          ) do
       {:ok, saved} ->
+        message = if(saved.kind == "blog", do: "Blog post published.", else: "Page saved.")
+        notification = make_ref()
+        Process.send_after(self(), {:dismiss_saved_notification, notification, message}, 3_000)
+
         {:noreply,
          socket
-         |> assign(form: nil)
-         |> put_flash(
-           :info,
-           if(saved.kind == "blog", do: "Blog post published.", else: "Page saved.")
-         )
+         |> assign(form: nil, saved_notification: notification)
+         |> put_flash(:info, message)
          |> push_patch(to: ~p"/workspaces/#{scope.workspace.id}/docs/#{saved.id}")}
 
       {:error, :stale} ->
@@ -413,6 +443,15 @@ defmodule DevloomWeb.DocumentationLive do
   end
 
   @impl true
+  def handle_info({:dismiss_saved_notification, notification, message}, socket) do
+    if socket.assigns[:saved_notification] == notification &&
+         Phoenix.Flash.get(socket.assigns.flash, :info) == message do
+      {:noreply, socket |> clear_flash(:info) |> assign(saved_notification: nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_info(:documentation_updated, socket) do
     %{current_scope: scope, page: page, form: form} = socket.assigns
     socket = assign(socket, pages: Documentation.list_pages(scope))
@@ -451,23 +490,56 @@ defmodule DevloomWeb.DocumentationLive do
 
     headings =
       for {group, group_index} <- Enum.with_index(groups),
-          {{:heading, title}, index} <- Enum.with_index(group),
+          {{:heading, {_, title}}, index} <- Enum.with_index(group),
           do: {"doc-heading-#{group_index}-#{index}", title}
 
-    assigns = assign(assigns, groups: groups, headings: headings)
+    assigns =
+      assigns
+      |> assign(groups: groups, headings: headings)
+      |> assign_new(:inline_images, fn -> %{} end)
 
     ~H"""
-    <div class="mt-6 border-t border-slate-200 pt-3 leading-7">
+    <div class="dl-written-body">
       <%= for {group, group_index} <- Enum.with_index(@groups) do %>
         <%= case elem(hd(group), 0) do %>
           <% :heading -> %>
-            <h3
-              :for={{{_, line}, index} <- Enum.with_index(group)}
+            <.dynamic_tag
+              :for={{{_, {level, line}}, index} <- Enum.with_index(group)}
+              tag_name={"h#{level}"}
               id={"doc-heading-#{group_index}-#{index}"}
-              class="mt-5 text-xl font-semibold"
             >
               <.mention_text text={line} members={@members} />
-            </h3>
+            </.dynamic_tag>
+          <% :code -> %>
+            <div :for={{_, code} <- group} class="dl-numbered-code">
+              <pre class="dl-code-numbers" aria-hidden="true">{Enum.join(1..length(String.split(code, "\n")), "\n")}</pre>
+              <pre class="dl-code-block"><code>{code}</code></pre>
+              <button
+                type="button"
+                class="dl-code-copy"
+                data-copy-code
+                aria-label="Copy code"
+                title="Copy code"
+              >
+                <.icon name="hero-document-duplicate" />
+              </button>
+            </div>
+          <% :divider -> %>
+            <hr :for={_ <- group} class="dl-doc-divider" />
+          <% :image -> %>
+            <%= for {{:image, key}, index} <- Enum.with_index(group), image = body_image(@inline_images, key), image do %>
+              <figure class="dl-inline-image">
+                <%= if image[:entry] do %>
+                  <.live_img_preview
+                    id={"inline-preview-#{image.entry.ref}-#{group_index}-#{index}"}
+                    entry={image.entry}
+                    alt={image.name}
+                  />
+                <% else %>
+                  <img src={image.src} alt={image.name} loading="lazy" referrerpolicy="no-referrer" />
+                <% end %>
+              </figure>
+            <% end %>
           <% :table -> %>
             <div class="overflow-x-auto">
               <table class="dl-body-table">
@@ -494,6 +566,7 @@ defmodule DevloomWeb.DocumentationLive do
               <a :for={{id, title} <- @headings} href={"#" <> id}><.mention_text
                 text={title}
                 members={@members}
+                allow_links={false}
               /></a>
             </nav>
           <% :item -> %>
@@ -515,12 +588,7 @@ defmodule DevloomWeb.DocumentationLive do
               </li>
             </ul>
           <% :text -> %>
-            <p class="my-3 whitespace-pre-wrap">
-              <.mention_text
-                text={Enum.map_join(group, "\n", &elem(&1, 1))}
-                members={@members}
-              />
-            </p>
+            <p :for={{_, line} <- group}><.mention_text text={line} members={@members} /></p>
           <% :break -> %>
         <% end %>
       <% end %>
@@ -531,13 +599,22 @@ defmodule DevloomWeb.DocumentationLive do
   @inline_tags ~w(em u s code sub sup)
   @inline_format Regex.compile!(
                    Enum.join(
-                     [~S(\*\*[^*\n]+\*\*) | Enum.map(@inline_tags, &"<#{&1}>.*?</#{&1}>")],
+                     [
+                       ~S|<a href="[^"\n]+">[^\n]*?</a>|,
+                       ~S|(?<!!)\[[^\]\n]+\]\(https?://[^\s)]+\)|,
+                       ~S(\*\*[^*\n]+\*\*),
+                       ~S|(?<!\*)\*[^*\n]+\*(?!\*)|,
+                       ~S(\x60[^\x60\n]+\x60)
+                       | Enum.map(@inline_tags, &"<#{&1}>.*?</#{&1}>")
+                     ],
                      "|"
                    ),
                    "u"
                  )
 
   defp mention_text(assigns) do
+    assigns = assign_new(assigns, :allow_links, fn -> true end)
+
     parts =
       Regex.split(@inline_format, assigns.text, include_captures: true)
 
@@ -552,20 +629,41 @@ defmodule DevloomWeb.DocumentationLive do
               &(String.starts_with?(part, "<#{&1}>") and String.ends_with?(part, "</#{&1}>"))
             )
 
-          {tag, part}
+          {tag, part, inline_link(part)}
         end)
       )
 
     ~H"""
-    <%= for {tag, part} <- @parts do %>
+    <%= for {tag, part, link} <- @parts do %>
       <%= cond do %>
+        <% link && @allow_links -> %>
+          <a href={link.href} target="_blank" rel="noopener noreferrer"><.mention_text
+            text={link.label}
+            members={@members}
+            allow_links={false}
+          /></a>
+        <% link -> %>
+          <.mention_text text={link.label} members={@members} allow_links={false} />
         <% String.length(part) > 4 and String.starts_with?(part,"**") and String.ends_with?(part,"**") -> %>
-          <strong><.mention_text text={String.slice(part, 2..-3//1)} members={@members} /></strong>
+          <strong><.mention_text
+            text={String.slice(part, 2..-3//1)}
+            members={@members}
+            allow_links={@allow_links}
+          /></strong>
+        <% Regex.match?(~r/^\*[^*\n]+\*$/, part) -> %>
+          <em><.mention_text
+            text={String.slice(part, 1..-2//1)}
+            members={@members}
+            allow_links={@allow_links}
+          /></em>
+        <% Regex.match?(~r/^\x60[^\x60\n]+\x60$/, part) -> %>
+          <code>{String.slice(part, 1..-2//1)}</code>
         <% tag -> %>
           <.dynamic_tag tag_name={tag}>
             <.mention_text
               text={String.slice(part, (String.length(tag) + 2)..(-String.length(tag) - 4)//1)}
               members={@members}
+              allow_links={@allow_links}
             />
           </.dynamic_tag>
         <% true -> %>
@@ -573,6 +671,29 @@ defmodule DevloomWeb.DocumentationLive do
       <% end %>
     <% end %>
     """
+  end
+
+  defp inline_link(part) do
+    case Regex.run(~r/^<a href="([^"\n]+)">([^\n]*?)<\/a>$/, part) do
+      [_, href, label] ->
+        link_target(URI.decode(href), label)
+
+      _ ->
+        case Regex.run(~r/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/, part) do
+          [_, label, href] -> link_target(href, label)
+          _ -> nil
+        end
+    end
+  end
+
+  defp link_target(href, label) do
+    with true <- byte_size(href) <= 2048 and String.valid?(href),
+         {:ok, %URI{scheme: scheme, host: host, userinfo: nil}}
+         when scheme in ["http", "https"] and host not in [nil, ""] <- URI.new(href) do
+      %{href: href, label: label}
+    else
+      _ -> nil
+    end
   end
 
   defp mentions(assigns) do
@@ -610,34 +731,157 @@ defmodule DevloomWeb.DocumentationLive do
   defp blocks(body) do
     body
     |> String.split(~r/\R/)
-    |> Enum.map(fn line ->
-      list = Regex.run(~r/^( {0,8})(- \[ \] |- |1\. )(.*)$/u, line)
-
-      cond do
-        list ->
-          [_, spaces, prefix, text] = list
-          kind = %{"- [ ] " => :task, "- " => :item, "1. " => :numbered}[prefix]
-          {kind, {text, div(byte_size(spaces), 2)}}
-
-        line == "[[Table of contents]]" ->
-          {:contents, ""}
-
-        String.starts_with?(line, "> ") ->
-          {:info, String.slice(line, 2..-1//1)}
-
-        String.starts_with?(line, "|") and String.ends_with?(line, "|") ->
-          {:table, line}
-
-        String.starts_with?(line, "## ") ->
-          {:heading, String.slice(line, 3..-1//1)}
-
-        String.trim(line) == "" ->
-          {:break, ""}
-
-        true ->
-          {:text, line}
-      end
-    end)
+    |> document_lines([])
+    |> Enum.reject(&match?({:table_separator, _}, &1))
     |> Enum.chunk_by(fn {kind, _} -> kind end)
+  end
+
+  defp document_lines([], lines), do: Enum.reverse(lines)
+
+  defp document_lines([line | rest], lines) do
+    if Regex.match?(~r/^\x60{3,}[a-zA-Z0-9_+.-]*\s*$/, line) do
+      fence = line |> String.to_charlist() |> Enum.take_while(&(&1 == 96)) |> length()
+
+      {code, remaining} =
+        Enum.split_while(rest, &(String.trim(&1) != String.duplicate(<<96>>, fence)))
+
+      case remaining do
+        [_closing | next] -> document_lines(next, [{:code, Enum.join(code, "\n")} | lines])
+        [] -> document_lines(rest, [document_line(line) | lines])
+      end
+    else
+      case list_continuation(line, rest) do
+        {:ok, item, next} -> document_lines(next, [document_line(item) | lines])
+        :error -> document_lines(rest, [document_line(line) | lines])
+      end
+    end
+  end
+
+  defp list_continuation(line, [next | rest]) do
+    with [_, indent, marker] <- Regex.run(~r/^( {0,8})([-*+•]|\d+[.)])\s*$/u, line),
+         true <- String.trim(next) != "",
+         false <-
+           Regex.match?(
+             ~r/^\s*(?:\#{1,6} |[-*+•](?:\s|$)|\d+[.)](?:\s|$)|\||>|\x60{3}|\[\[)/u,
+             next
+           ) do
+      {:ok, indent <> marker <> " " <> String.trim_leading(next), rest}
+    else
+      _ -> :error
+    end
+  end
+
+  defp list_continuation(_line, []), do: :error
+
+  defp document_line(line) do
+    list = Regex.run(~r/^( {0,8})(- \[ \] |[-*+•] |\d+[.)] )(.*)$/u, line)
+    heading = Regex.run(~r/^(\#{1,6}) (.*)$/u, line)
+    image = Regex.run(~r/^\[\[image:([a-f0-9]{32})\]\]$/, line)
+    remote_image = remote_image(line)
+    legacy_code = Regex.run(~r/^<code>((?:(?!<\/code>).)+)<\/code>$/, line)
+
+    cond do
+      legacy_code ->
+        {:code, Enum.at(legacy_code, 1)}
+
+      list ->
+        [_, spaces, prefix, text] = list
+
+        kind =
+          case prefix do
+            "- [ ] " -> :task
+            value when value in ["- ", "* ", "+ ", "• "] -> :item
+            _ -> :numbered
+          end
+
+        {kind, {text, div(byte_size(spaces), 2)}}
+
+      heading ->
+        [_, hashes, title] = heading
+        {:heading, {min(byte_size(hashes) + 1, 6), title}}
+
+      image ->
+        {:image, Enum.at(image, 1)}
+
+      remote_image ->
+        {:image, remote_image}
+
+      Regex.match?(~r/^(?:-{3,}|\*{3,}|_{3,})\s*$/, line) ->
+        {:divider, ""}
+
+      line == "[[Table of contents]]" ->
+        {:contents, ""}
+
+      String.starts_with?(line, "> ") ->
+        {:info, String.slice(line, 2..-1//1)}
+
+      Regex.match?(~r/^\|(?:\s*:?-{3,}:?\s*\|)+\s*$/, line) ->
+        {:table_separator, ""}
+
+      String.starts_with?(line, "|") and String.ends_with?(line, "|") ->
+        {:table, line}
+
+      String.trim(line) == "" ->
+        {:break, ""}
+
+      true ->
+        {:text, line}
+    end
+  end
+
+  defp body_image(_images, %{} = remote), do: remote
+  defp body_image(images, key), do: images[key]
+
+  defp remote_image(line) do
+    case Regex.run(~r/^\[\[image-url:([^|\]]+)\|([^\]]*)\]\]$/, line) do
+      [_, src, alt] ->
+        validate_remote_image(URI.decode(src), URI.decode(alt))
+
+      _ ->
+        case Regex.run(~r/^!\[([^\]]*)\]\((https:\/\/[^\s]+)\)$/, line) do
+          [_, alt, src] -> validate_remote_image(src, alt)
+          _ -> nil
+        end
+    end
+  end
+
+  defp validate_remote_image(src, alt) do
+    with true <- byte_size(src) <= 2048 and String.valid?(src) and String.valid?(alt),
+         {:ok, %URI{scheme: "https", host: host, userinfo: nil}} when host not in [nil, ""] <-
+           URI.new(src) do
+      %{src: src, name: String.slice(alt, 0, 200)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp reading_minutes(body) do
+    words =
+      body
+      |> String.replace(~r/^\[\[image(?:-url)?:[^\n]*\]\]$/m, "")
+      |> String.split()
+      |> length()
+
+    if words > 0, do: div(words + 219, 220)
+  end
+
+  defp inline_images(workspace, images, staged \\ [], entries \\ []) do
+    saved =
+      for %{inline_key: key} = image <- images, key, into: %{} do
+        {key, %{name: image.name, src: ~p"/workspaces/#{workspace.id}/doc-images/#{image.id}"}}
+      end
+
+    draft =
+      for %{inline_key: key} = image <- staged, key, into: saved do
+        {key, %{name: image.name, src: "data:#{image.mime};base64,#{Base.encode64(image.bytes)}"}}
+      end
+
+    for entry <- entries,
+        entry.valid?,
+        {key, name} = inline_image_name(entry.client_name, :images),
+        key,
+        into: draft do
+      {key, %{name: name, entry: entry}}
+    end
   end
 end

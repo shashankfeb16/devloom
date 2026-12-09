@@ -40,6 +40,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: #5585ec
 [data-phx-session], [data-phx-teleported-src] { display: contents; }
 .skip-link { position: fixed; top: -70px; left: 20px; z-index: 100; background: #fff; padding: 12px 18px; border-radius: 5px; box-shadow: 0 3px 20px #15274420; }
 .skip-link:focus { top: 10px; }
+html:has(.workspace-shell) { scrollbar-gutter: stable; }
 .workspace-shell { min-height: 100dvh; display: grid; grid-template-columns: 218px minmax(0, 1fr); grid-template-rows: 58px 1fr; }
 .workspace-topbar { grid-column: 1 / -1; display: flex; align-items: center; padding: 0 25px; border-bottom: 1px solid #e5e9ef; background: #fff; position: sticky; top: 0; z-index: 20; }
 .brand { width: 193px; flex-shrink: 0; display: inline-flex; align-items: center; gap: 9px; color: #1e2d42; font-size: 22px; font-weight: 700; letter-spacing: -1px; }

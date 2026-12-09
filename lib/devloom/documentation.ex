@@ -44,7 +44,7 @@ defmodule Devloom.Documentation do
         on: i.page_id == p.id,
         where: p.id == ^page_id,
         order_by: i.id,
-        select: %{id: i.id, name: i.name, header: i.header}
+        select: %{id: i.id, name: i.name, header: i.header, inline_key: i.inline_key}
     )
   end
 
@@ -60,6 +60,11 @@ defmodule Devloom.Documentation do
     else
       _ -> nil
     end
+  end
+
+  def inline_image_keys(body) do
+    Regex.scan(~r/^\[\[image:([a-f0-9]{32})\]\]\r?$/m, body || "", capture: :all_but_first)
+    |> List.flatten()
   end
 
   def save(scope, %Page{} = page, attrs, images \\ [], removed \\ []) do
@@ -85,6 +90,18 @@ defmodule Devloom.Documentation do
 
         case Repo.insert_or_update(changeset, stale_error_field: :revision) do
           {:ok, saved} ->
+            inline_keys = inline_image_keys(saved.body)
+
+            Repo.delete_all(
+              from i in "documentation_images",
+                where:
+                  i.page_id == ^saved.id and not is_nil(i.inline_key) and
+                    i.inline_key not in ^inline_keys
+            )
+
+            images =
+              Enum.filter(images, &(is_nil(&1[:inline_key]) or &1[:inline_key] in inline_keys))
+
             if removed != [] do
               Repo.delete_all(
                 from i in "documentation_images",
@@ -115,7 +132,10 @@ defmodule Devloom.Documentation do
                 "documentation_images",
                 Enum.map(
                   images,
-                  &(&1 |> Map.put(:page_id, saved.id) |> Map.put_new(:header, false))
+                  &(&1
+                    |> Map.put(:page_id, saved.id)
+                    |> Map.put_new(:header, false)
+                    |> Map.put_new(:inline_key, nil))
                 )
               )
             end

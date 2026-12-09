@@ -32,7 +32,15 @@ defmodule DevloomWeb.Layouts do
   def app(%{active_view: "docs"} = assigns) do
     ~H"""
     <a href="#main-content" class="skip-link">Skip to content</a>
-    {render_slot(@inner_block)}
+    <div class="workspace-shell workspace-shell-docs">
+      <.workspace_header
+        workspace={@current_scope.workspace}
+        user={@current_scope.user}
+        active_view={@active_view}
+        sidebar_id="docs-sidebar"
+      />
+      {render_slot(@inner_block)}
+    </div>
     <.flash_group flash={@flash} />
     """
   end
@@ -47,56 +55,12 @@ defmodule DevloomWeb.Layouts do
       @active_view == "chat" && "workspace-shell-chat",
       @active_view == "whiteboard" && "workspace-shell-whiteboard"
     ]}>
-      <header class="workspace-topbar">
-        <div class="workspace-brand-group">
-          <.link navigate={~p"/workspaces"} class="brand" aria-label="Devloom home">
-            <img src={~p"/images/logo.svg"} alt="" width="29" height="29" /><span>devloom</span>
-          </.link>
-          <button
-            id="sidebar-toggle"
-            type="button"
-            class="sidebar-toggle"
-            data-sidebar-toggle
-            aria-controls="workspace-sidebar"
-            aria-expanded="true"
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar"
-          >
-            <.icon name="hero-chevron-double-left" class="sidebar-collapse-icon size-4" />
-            <.icon name="hero-chevron-double-right" class="sidebar-expand-icon size-4" />
-          </button>
-        </div>
-        <nav class="breadcrumb" aria-label="Breadcrumb">
-          <.link navigate={~p"/workspaces"}>Workspaces</.link>
-          <.icon name="hero-chevron-right" class="size-3" />
-          <span :if={@workspace}>{@workspace.name}</span>
-          <.icon :if={@workspace} name="hero-chevron-right" class="size-3" />
-          <strong>{view_title(@active_view)}</strong>
-        </nav>
-        <div class="topbar-right">
-          <span
-            id="board-live-status"
-            class="live-status"
-            phx-connected={JS.remove_class("offline")}
-            phx-disconnected={JS.add_class("offline")}
-          >
-            <span class="live-dot"></span><span class="live-label">Live sync</span><span class="reconnect-label">Reconnecting</span>
-          </span>
-          <span class="topbar-divider"></span>
-          <span class="guest-avatar" title={@current_scope.user.email}>{initials(
-            @current_scope.user.name
-          )}</span>
-          <.link
-            id="sign-out"
-            href={~p"/users/log_out"}
-            method="delete"
-            class="account-sign-out"
-            aria-label="Sign out"
-          >
-            <.icon name="hero-arrow-right-start-on-rectangle" class="size-4" /><span>Sign out</span>
-          </.link>
-        </div>
-      </header>
+      <.workspace_header
+        workspace={@workspace}
+        user={@current_scope.user}
+        active_view={@active_view}
+        sidebar_id="workspace-sidebar"
+      />
       <nav class="workspace-mobile-nav" aria-label="Mobile workspace navigation">
         <.link
           id="mobile-nav-workspaces"
@@ -332,6 +296,64 @@ defmodule DevloomWeb.Layouts do
       </main>
     </div>
     <.flash_group flash={@flash} />
+    """
+  end
+
+  attr :workspace, :map, required: true
+  attr :user, :map, required: true
+  attr :active_view, :string, required: true
+  attr :sidebar_id, :string, required: true
+
+  defp workspace_header(assigns) do
+    ~H"""
+    <header class="workspace-topbar">
+      <div class="workspace-brand-group">
+        <.link navigate={~p"/workspaces"} class="brand" aria-label="Devloom home">
+          <img src={~p"/images/logo.svg"} alt="" width="29" height="29" /><span>devloom</span>
+        </.link>
+        <button
+          id="sidebar-toggle"
+          type="button"
+          class="sidebar-toggle"
+          data-sidebar-toggle
+          aria-controls={@sidebar_id}
+          aria-expanded="true"
+          aria-label="Collapse sidebar"
+          title="Collapse sidebar"
+        >
+          <.icon name="hero-chevron-double-left" class="sidebar-collapse-icon size-4" />
+          <.icon name="hero-chevron-double-right" class="sidebar-expand-icon size-4" />
+        </button>
+      </div>
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <.link navigate={~p"/workspaces"}>Workspaces</.link>
+        <.icon name="hero-chevron-right" class="size-3" />
+        <span :if={@workspace}>{@workspace.name}</span>
+        <.icon :if={@workspace} name="hero-chevron-right" class="size-3" />
+        <strong aria-current="page">{view_title(@active_view)}</strong>
+      </nav>
+      <div class="topbar-right">
+        <span
+          id="board-live-status"
+          class="live-status"
+          phx-connected={JS.remove_class("offline")}
+          phx-disconnected={JS.add_class("offline")}
+        >
+          <span class="live-dot"></span><span class="live-label">Live sync</span><span class="reconnect-label">Reconnecting</span>
+        </span>
+        <span class="topbar-divider"></span>
+        <span class="guest-avatar" title={@user.email}>{initials(@user.name)}</span>
+        <.link
+          id="sign-out"
+          href={~p"/users/log_out"}
+          method="delete"
+          class="account-sign-out"
+          aria-label="Sign out"
+        >
+          <.icon name="hero-arrow-right-start-on-rectangle" class="size-4" /><span>Sign out</span>
+        </.link>
+      </div>
+    </header>
     """
   end
 

@@ -1,53 +1,75 @@
+.workspace-shell-docs {
+  --docs-header-height:58px;
+  --docs-actions-height:54px;
+}
+
 .dl-shell {
   font:400 16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   color:#292a2e;
   background:white;
-  min-height:100dvh;
+  grid-column:1 / -1;
+  min-width:0;
   --rail:clamp(220px,20vw,384px);
   --line:#dcdfe4;
   --blue:#1868db;
 }
 
-.dl-top {
-  height:58px;
+.dl-actions {
+  height:var(--docs-actions-height);
   display:flex;
   align-items:center;
+  justify-content:flex-end;
   gap:10px;
-  padding:0 20px 0 12px;
+  padding:0 clamp(12px,3vw,32px);
   border-bottom:1px solid var(--line);
   background:white;
-  position:sticky;
-  top:0;
-  z-index:12;
+  position:relative;
+  z-index:11;
 }
 
-.dl-brand {
-  width:var(--rail);
-  flex-shrink:0;
+.dl-main:has(#doc-editor) > .dl-actions {
+  position:sticky;
+  top:var(--docs-header-height);
+}
+.dl-main:has(#doc-reader) > .dl-actions {position:sticky;top:var(--docs-header-height)}
+.dl-reader-bar {
+  position:sticky;
+  top:calc(var(--docs-header-height) + var(--docs-actions-height));
+  z-index:10;
   display:flex;
   align-items:center;
-  gap:24px;
+  justify-content:space-between;
+  gap:16px;
+  padding:12px clamp(12px,3vw,32px);
+  border-bottom:1px solid var(--line);
+  background:white;
 }
-
-.dl-brand a,.dl-menu summary,.dl-brand button {
-  display:inline-flex;
-  align-items:center;
-  gap:9px;
-}
-
-.dl-brand a {
-  font-size:20px;
-  font-weight:650;
-}
-
-.dl-brand img {
-  width:28px;
+.dl-reader-bar-title {display:flex;align-items:center;gap:9px;min-width:0;font-weight:600}
+.dl-reader-bar-title span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl-published-label {color:#61718a;font-size:13px}
+#doc-reader {padding-top:clamp(28px,4vw,55px)}
+.dl-reader-title {font-size:clamp(27px,3vw,36px);font-weight:550;line-height:1.25;overflow-wrap:anywhere}
+.dl-reader-byline {margin-top:22px;margin-bottom:42px}
+.dl-reader-byline > span {display:inline-flex;align-items:center;gap:5px}
+.dl-written-body {display:block;font-size:16px;line-height:1.65;white-space:normal}
+.dl-written-body p {margin:.75em 0;white-space:normal}
+.dl-written-body :is(strong,em,u,a,code) {white-space:normal}
+.dl-written-body pre code {white-space:pre}
+.dl-written-body > :first-child {margin-top:0}
+.dl-written-body :not(pre) > code {border-radius:3px;background:#edf0f5;padding:1px 4px;font-size:.9em}
+@media(max-width:700px) {
+  .dl-reader-bar {flex-wrap:wrap}
+  .dl-published-label {display:none}
 }
 
 .dl-searchbar {
-  width:min(52vw,940px);
+  flex:0 1 360px;
+  min-width:0;
   position:relative;
 }
+
+.dl-mobile-toggle {display:none}
+.dl-create > div {right:0}
 
 .dl-searchbar form,#template-search {
   display:flex;
@@ -120,11 +142,7 @@
   background:#0c55b7;
 }
 
-.dl-account {
-  margin-left:auto;
-}
-
-.dl-account summary,.dl-space-icon {
+.dl-space-icon {
   display:inline-grid;
   place-items:center;
   color:#174da6;
@@ -135,29 +153,15 @@
   font-weight:650;
 }
 
-.dl-account summary {
-  border-radius:50%;
-  width:32px;
-  height:32px;
-}
-
-.dl-account>div {
-  right:0;
-}
-
-.dl-account strong {
-  padding:8px;
-}
-
 .dl-workarea {
   display:flex;
-  min-height:calc(100dvh - 58px);
+  min-height:calc(100dvh - var(--docs-header-height));
 }
 
 .dl-rail {
   position:sticky;
-  top:58px;
-  height:calc(100dvh - 58px);
+  top:var(--docs-header-height);
+  height:calc(100dvh - var(--docs-header-height));
   display:flex;
   flex-direction:column;
   width:var(--rail);
@@ -603,29 +607,32 @@
   }
 }
 
-@media(max-width:650px) {
+@media(min-width:701px) {
+  html[data-sidebar-collapsed="true"] .dl-rail {display:none}
+}
+
+@media(max-width:700px) {
+  .workspace-shell-docs {--docs-header-height:56px}
   .dl-rail {
     display:none;
     position:fixed;
+    top:calc(var(--docs-header-height) + var(--docs-actions-height));
+    left:0;
     z-index:11;
     width:240px;
+    max-width:calc(100vw - 24px);
+    height:calc(100dvh - var(--docs-header-height) - var(--docs-actions-height));
     box-shadow:4px 4px 16px #172b4d22;
   }
-  .dl-top {
-    padding:6px;
-    gap:6px;
-  }
-  .dl-brand {
-    width:auto;
-    gap:6px;
-  }
-  .dl-brand a {
-    font-size:0;
-    gap:0;
-  }
+  .dl-rail-mobile-open {display:flex}
+  .dl-mobile-toggle {display:grid;place-items:center;min-width:36px;height:36px;border:1px solid var(--line);border-radius:6px}
+  .dl-actions {position:sticky;top:var(--docs-header-height);z-index:12}
   .dl-searchbar {
     flex:1;
   }
+}
+
+@media(max-width:650px) {
   .dl-gallery {
     padding:20px 12px;
   }
@@ -641,9 +648,6 @@
   }
   .dl-gallery h1 {
     font-size:26px;
-  }
-  .dl-account {
-    margin:0;
   }
 }
 
@@ -669,6 +673,72 @@
 .ProseMirror p {
   min-height:1.65em;
 }
+
+.ProseMirror p + p {
+  margin-block-start:.5em;
+}
+
+.ProseMirror :is(h2,h3,h4,h5,h6),.dl-written-body :is(h2,h3,h4,h5,h6) {
+  font-weight:650;
+  line-height:1.25;
+  margin:1.15em 0 .4em;
+  overflow-wrap:anywhere;
+}
+.ProseMirror h2,.dl-written-body h2 {font-size:1.7em}
+.ProseMirror h3,.dl-written-body h3 {font-size:1.4em}
+.ProseMirror h4,.dl-written-body h4 {font-size:1.2em}
+.ProseMirror h5,.dl-written-body h5 {font-size:1.05em}
+.ProseMirror h6,.dl-written-body h6 {font-size:1em}
+.dl-code-block {
+  margin:0;
+  padding:10px 42px 10px 12px;
+  color:#172b4d;
+  overflow-x:auto;
+  white-space:pre;
+  overflow-wrap:normal;
+  font:14px/1.65 ui-monospace,Consolas,monospace;
+}
+.dl-numbered-code {
+  position:relative;
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  margin:1em 0;
+  border:1px solid #e0e3e8;
+  border-radius:4px;
+  background:#f0f1f3;
+  overflow:hidden;
+}
+.dl-code-numbers {
+  margin:0;
+  padding:10px 9px;
+  background:#e3e6ea;
+  color:#5f7189;
+  text-align:right;
+  user-select:none;
+  font:14px/1.65 ui-monospace,Consolas,monospace;
+}
+.dl-code-copy {
+  position:absolute;
+  top:6px;
+  right:6px;
+  display:grid;
+  place-items:center;
+  width:28px;
+  height:28px;
+  border:1px solid #cbd3df;
+  border-radius:4px;
+  background:#fff;
+  color:#4c5e77;
+  cursor:pointer;
+}
+.dl-code-copy:hover,.dl-code-copy:focus-visible {background:#e8f0ff;color:#174787}
+.dl-code-copy[data-copied] {color:#18734a;background:#e3f4ea}
+.dl-code-copy [class^="hero-"] {width:16px;height:16px}
+.dl-doc-divider {margin:1.8em 0;border:0;border-top:1px solid #d5deea}
+:is(.ProseMirror,.dl-written-body) a:not(.dl-contents a) {color:var(--blue);text-decoration:underline;text-underline-offset:.15em}
+.dl-inline-image {margin:1em 0;min-height:2em}
+.dl-inline-image img {display:block;max-width:100%;width:auto;height:auto;margin:0 auto;border-radius:7px}
+.dl-inline-image.ProseMirror-selectednode {outline:2px solid var(--blue);outline-offset:4px}
 
 .ProseMirror .dl-bullet {
   padding-left:1.4em;
@@ -756,6 +826,12 @@
   gap:0;
   align-content:start;
 }
+.dl-editor-chrome {
+  position:sticky;
+  top:calc(var(--docs-header-height) + var(--docs-actions-height));
+  z-index:10;
+  background:white;
+}
 #doc-editor .dl-editor-header,.dl-format {
   padding:12px clamp(12px,3vw,32px);
   flex-wrap:wrap;
@@ -778,6 +854,7 @@
   margin-top:clamp(24px,5vw,68px);
 }
 .dl-byline {display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:#526175;font-size:14px}
+.dl-read-time {display:inline-flex;align-items:center;gap:4px}
 .dl-author-avatar {display:inline-grid;place-items:center;width:21px;height:21px;border-radius:50%;background:#e6efff;color:#174787;font-size:11px;font-weight:700}
 .dl-byline button:not([hidden]) {display:inline-flex;align-items:center;gap:5px;padding:3px 6px;border-radius:5px}
 .dl-byline button:hover {background:#edf2f9}
@@ -794,10 +871,8 @@
 .dl-upload input::file-selector-button {cursor:pointer;margin-right:10px}
 .dl-shortcuts {margin-top:24px;display:grid;gap:8px;background:white}
 @media(min-width:900px) and (min-height:650px) {
-  #doc-editor {display:flex;flex-direction:column;min-height:calc(100dvh - 58px)}
+  #doc-editor {display:flex;flex-direction:column;min-height:calc(100dvh - var(--docs-header-height) - var(--docs-actions-height))}
   .dl-page-content {flex:1;align-content:start}
-  .dl-shortcuts {position:sticky;bottom:8px;z-index:2;box-shadow:0 3px 14px #172b4d12}
-  .dl-page-content :is(input,textarea,button,summary,.ProseMirror) {scroll-margin-bottom:130px}
 }
 .ProseMirror p:only-child:has(>br.ProseMirror-trailingBreak:only-child)::before {
   content:"Type / to insert elements";

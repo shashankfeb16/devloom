@@ -1,15 +1,23 @@
 import {Fragment, Schema, Slice} from "prosemirror-model"
-import {EditorState, Selection} from "prosemirror-state"
+import {EditorState, NodeSelection, Selection, TextSelection} from "prosemirror-state"
 import {EditorView} from "prosemirror-view"
 import {history, undo, redo} from "prosemirror-history"
 import {keymap} from "prosemirror-keymap"
 import {baseKeymap, setBlockType, splitBlockAs, toggleMark} from "prosemirror-commands"
 import {bindDocumentationAppearance} from "./documentation_appearance"
+import {acceptsImage, documentURL, normalizeDocumentationHTML, publicImageURL} from "./documentation_paste"
+import {formatDocumentationCode} from "./documentation_format"
 
 const formatTags = {italic: "em", underline: "u", strike: "s", code: "code", sub: "sub", sup: "sup"}
 const formats = [["strong", "**", "**"], ...Object.entries(formatTags).map(([name, tag]) => [name, `<${tag}>`, `</${tag}>`])]
+const storedLink = /<a href="([^"\n]+)">([^\n]*?)<\/a>/
+const markdownLink = /(?<!!)\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/
 const inlineParts = [
+  /<a href="[^"\n]+">[^\n]*?<\/a>/.source,
+  /(?<!!)\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/.source,
   /\*\*[^*\n]+\*\*/.source,
+  /(?<!\*)\*[^*\n]+\*(?!\*)/.source,
+  /\x60[^\x60\n]+\x60/.source,
   ...Object.values(formatTags).map(tag => `<${tag}>.*?</${tag}>`),
   /@\{[^{}\s]+@[^{}\s]+\}/.source
 ]
@@ -20,18 +28,59 @@ const line = (tag, rules, attrs = {}) => ({
   toDOM: () => [tag, attrs, 0]
 })
 const listLine = name => ({
-  ...line("div", [`div.dl-${name}`]),
+  ...line("div", []),
   attrs: {indent: {default: 0}},
-  toDOM: node => ["div", {class: `dl-${name} dl-indent-${node.attrs.indent}`}, 0]
+  parseDOM: [{tag: `div.dl-${name}`, getAttrs: dom => ({indent: Math.max(0, Math.min(4, Number(dom.dataset.listIndent) || 0))})}],
+  toDOM: node => ["div", {class: `dl-${name} dl-indent-${node.attrs.indent}`, "data-list-indent": node.attrs.indent}, 0]
 })
+const headingTags = ["h2", "h3", "h4", "h5", "h6"]
+const imageMarker = /^\[\[image:([a-f0-9]{32})\]\]$/
+const remoteImageMarker = /^\[\[image-url:([^|\]]+)\|([^\]]*)\]\]$/
+
+function remoteImageAttrs(raw) {
+  const marker = raw.match(remoteImageMarker)
+  const markdown = raw.match(/^!\[([^\]]*)\]\((https:\/\/[^\s]+)\)$/)
+  try {
+    const src = publicImageURL(marker ? decodeURIComponent(marker[1]) : markdown?.[2])
+    const alt = marker ? decodeURIComponent(marker[2]) : markdown?.[1] ?? ""
+    return src ? {src, alt: alt.slice(0, 200)} : null
+  } catch {
+    return null
+  }
+}
 const schema = new Schema({
   nodes: {
     doc: {content: "block+"},
     paragraph: line("p", ["p"]),
-    heading: line("h3", ["h1", "h2", "h3"]),
-    bullet: {...listLine("bullet"), parseDOM: [{tag: "li"}, {tag: "div.dl-bullet"}]},
+    heading: {
+      ...line("h3", []),
+      attrs: {level: {default: 3}},
+      parseDOM: ["h1", ...headingTags].map(tag => ({tag, attrs: {level: Math.max(2, Number(tag[1]))}})),
+      toDOM: node => [`h${node.attrs.level}`, 0]
+    },
+    bullet: listLine("bullet"),
     numbered: listLine("numbered"),
     task: listLine("task"),
+    divider: {group: "block", atom: true, parseDOM: [{tag: "hr"}], toDOM: () => ["hr", {class: "dl-doc-divider"}]},
+    code_block: {
+      group: "block", content: "text*", marks: "", code: true, defining: true,
+      parseDOM: [{tag: "pre", preserveWhitespace: "full"}],
+      toDOM: () => ["pre", {class: "dl-code-block"}, ["code", 0]]
+    },
+    doc_image: {
+      group: "block", atom: true, attrs: {key: {default: null}, src: {default: null}, alt: {default: ""}},
+      parseDOM: [
+        {tag: "figure[data-doc-inline-key]", getAttrs: element =>
+          /^[a-f0-9]{32}$/.test(element.dataset.docInlineKey) ? {key: element.dataset.docInlineKey} : false},
+        {tag: "figure[data-doc-remote-src]", getAttrs: element => {
+          const src = publicImageURL(element.dataset.docRemoteSrc)
+          return src ? {src, alt: (element.dataset.docAlt || "").slice(0, 200)} : false
+        }}
+      ],
+      toDOM: node => node.attrs.key
+        ? ["figure", {"data-doc-inline-key": node.attrs.key}]
+        : ["figure", {"data-doc-remote-src": node.attrs.src, "data-doc-alt": node.attrs.alt}]
+    },
     table: {group: "block", content: "table_row+", isolating: true, parseDOM: [{tag: "table"}],
       toDOM: () => ["div", {class: "dl-editor-table"}, ["table", {class: "dl-body-table"}, ["tbody", 0]]]},
     table_row: {content: "table_cell+", parseDOM: [{tag: "tr"}], toDOM: () => ["tr", 0]},
@@ -46,6 +95,15 @@ const schema = new Schema({
     text: {group: "inline"}
   },
   marks: {
+    link: {
+      attrs: {href: {}},
+      inclusive: false,
+      parseDOM: [{tag: "a[href]", getAttrs: element => {
+        const href = documentURL(element.getAttribute("href"))
+        return href ? {href} : false
+      }}],
+      toDOM: mark => ["a", {href: mark.attrs.href, target: "_blank", rel: "noopener noreferrer"}, 0]
+    },
     strong: {parseDOM: [{tag: "strong"}, {tag: "b"}], toDOM: () => ["strong", 0]},
     ...Object.fromEntries(Object.entries(formatTags).map(([name, tag]) => [
       name, {parseDOM: [{tag}], toDOM: () => [tag, 0], excludes: name === "sub" || name === "sup" ? "sub sup" : name}
@@ -55,6 +113,17 @@ const schema = new Schema({
 
 function readInline(value, marks = []) {
   return value.split(inlinePattern).filter(Boolean).flatMap(part => {
+    const stored = part.match(storedLink)
+    const markdown = !stored && part.match(markdownLink)
+    if (stored?.[0] === part || markdown?.[0] === part) {
+      let href = null
+      try {
+        href = documentURL(stored ? decodeURIComponent(stored[1]) : markdown[2])
+      } catch {
+        // An invalid encoded link is left as text.
+      }
+      if (href) return readInline(stored ? stored[2] : markdown[1], [...marks, schema.mark("link", {href})])
+    }
     if (/^@\{[^{}\s]+@[^{}\s]+\}$/.test(part)) {
       return schema.nodes.mention.create({email: part.slice(2, -1)})
     }
@@ -63,15 +132,24 @@ function readInline(value, marks = []) {
         return readInline(part.slice(open.length, -close.length), [...marks, schema.mark(name)])
       }
     }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return readInline(part.slice(1, -1), [...marks, schema.mark("italic")])
+    }
+    if (/^\x60[^\x60\n]+\x60$/.test(part)) {
+      return schema.text(part.slice(1, -1), [...marks, schema.mark("code")])
+    }
     return schema.text(part, marks)
   })
 }
-const prefixes = {heading: "## ", task: "- [ ] ", bullet: "- ", numbered: "1. "}
+const prefixes = {task: "- [ ] ", bullet: "- ", numbered: "1. "}
 
 function readBody(body) {
   const blocks = []
   let rows = []
-  for (const raw of body.split(/\r?\n/)) {
+  const lines = body.split(/\r?\n/)
+  for (let index = 0; index < lines.length; index++) {
+    const raw = lines[index]
+    if (/^\|(?:\s*:?-{3,}:?\s*\|)+\s*$/.test(raw)) continue
     if (raw.startsWith("|") && raw.endsWith("|") && raw.length > 1) {
       const cells = raw.slice(1, -1).split("|").map(cell =>
         schema.node("table_cell", null, readInline(cell.trim().replaceAll("&#124;", "|"))))
@@ -82,18 +160,50 @@ function readBody(body) {
       blocks.push(schema.node("table", null, rows))
       rows = []
     }
-    const list = raw.match(/^( {0,8})(- \[ \] |- |1\. )(.*)$/)
-    if (list) {
-      const [, spaces, prefix, content] = list
-      const type = Object.keys(prefixes).find(key => prefixes[key] === prefix)
-      blocks.push(schema.node(type, {indent: Math.floor(spaces.length / 2)}, readInline(content)))
-    } else {
-      const heading = raw.startsWith(prefixes.heading)
-      blocks.push(schema.node(heading ? "heading" : "paragraph", null, readInline(heading ? raw.slice(3) : raw)))
+    const fence = raw.match(/^(\x60{3,})[a-z\d_+.-]*\s*$/i)
+    const close = fence ? lines.findIndex((line, i) => i > index && line.trim() === fence[1]) : -1
+    const image = raw.match(imageMarker)
+    const remoteImage = remoteImageAttrs(raw)
+    const legacyCode = raw.match(/^<code>(.+)<\/code>$/)
+    const markerOnly = raw.match(/^( {0,8})([-*+•]|\d+[.)])\s*$/)
+    const following = lines[index + 1]
+    const continuation = markerOnly && following?.trim() && !/^\s*(?:#{1,6} |[-*+•](?:\s|$)|\d+[.)](?:\s|$)|\||>|\x60{3}|\[\[)/.test(following)
+    const line = continuation ? `${markerOnly[1]}${markerOnly[2]} ${following.trimStart()}` : raw
+    const list = line.match(/^( {0,8})(- \[ \] |[-*+•] |\d+[.)] )(.*)$/)
+    const heading = raw.match(/^(#{1,6}) (.*)$/)
+    if (close > index) {
+      const code = lines.slice(index + 1, close).join("\n")
+      blocks.push(schema.node("code_block", null, code ? schema.text(code) : null))
+      index = close
+      continue
     }
+    if (legacyCode && !legacyCode[1].includes("</code>")) {
+      blocks.push(schema.nodes.code_block.create(null, schema.text(legacyCode[1])))
+      continue
+    }
+    if (image) {
+      blocks.push(schema.node("doc_image", {key: image[1]}))
+      continue
+    }
+    if (remoteImage) {
+      blocks.push(schema.node("doc_image", remoteImage))
+      continue
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})\s*$/.test(raw)) {
+      blocks.push(schema.nodes.divider.create())
+      continue
+    }
+    if (list) {
+      if (continuation) index++
+      const [, spaces, prefix, content] = list
+      const type = prefix === "- [ ] " ? "task" : /^\d/.test(prefix) ? "numbered" : "bullet"
+      blocks.push(schema.node(type, {indent: Math.floor(spaces.length / 2)}, readInline(content)))
+    } else if (heading) {
+      blocks.push(schema.node("heading", {level: Math.min(6, heading[1].length + 1)}, readInline(heading[2])))
+    } else blocks.push(schema.node("paragraph", null, readInline(raw)))
   }
   if (rows.length) blocks.push(schema.node("table", null, rows))
-  return schema.node("doc", null, blocks)
+  return schema.node("doc", null, blocks.length ? blocks : [schema.nodes.paragraph.create()])
 }
 
 function writeInline(block) {
@@ -103,6 +213,8 @@ function writeInline(block) {
     for (const [name, open, close] of formats) {
       if (schema.marks[name].isInSet(text.marks)) part = open + part + close
     }
+    const link = schema.marks.link.isInSet(text.marks)
+    if (link) part = `<a href="${encodeURIComponent(link.attrs.href)}">${part}</a>`
     value += part
   })
   return value
@@ -111,6 +223,25 @@ function writeInline(block) {
 function writeBody(doc) {
   const lines = []
   doc.forEach((block, _, index) => {
+    if (block.type === schema.nodes.divider) {
+      lines.push("---")
+      return
+    }
+    if (block.type === schema.nodes.doc_image) {
+      const {key, src, alt} = block.attrs
+      lines.push(key ? `[[image:${key}]]` : `[[image-url:${encodeURIComponent(src)}|${encodeURIComponent(alt)}]]`)
+      return
+    }
+    if (block.type === schema.nodes.code_block) {
+      const longest = Math.max(2, ...Array.from(block.textContent.matchAll(/\x60+/g), match => match[0].length))
+      const fence = String.fromCharCode(96).repeat(longest + 1)
+      lines.push(fence, block.textContent, fence)
+      return
+    }
+    if (block.type === schema.nodes.heading) {
+      lines.push("#".repeat(block.attrs.level - 1) + " " + writeInline(block))
+      return
+    }
     if (block.type !== schema.nodes.table) {
       lines.push("  ".repeat(block.attrs.indent ?? 0) + (prefixes[block.type.name] || "") + writeInline(block))
       return
@@ -123,6 +254,50 @@ function writeBody(doc) {
     })
   })
   return lines.join("\n")
+}
+
+function addImageEdges(tr) {
+  const {paragraph, doc_image} = schema.nodes
+  if (tr.doc.firstChild?.type === doc_image) tr.insert(0, paragraph.create())
+  if (tr.doc.lastChild?.type === doc_image) tr.insert(tr.doc.content.size, paragraph.create())
+  return tr
+}
+
+function numberedCodeView(node) {
+  const dom = document.createElement("div")
+  dom.className = "dl-numbered-code"
+  const gutter = document.createElement("pre")
+  gutter.className = "dl-code-numbers"
+  gutter.setAttribute("aria-hidden", "true")
+  gutter.contentEditable = "false"
+  const pre = document.createElement("pre")
+  pre.className = "dl-code-block"
+  const contentDOM = pre.appendChild(document.createElement("code"))
+  const copy = document.createElement("button")
+  copy.type = "button"
+  copy.className = "dl-code-copy"
+  copy.dataset.copyCode = ""
+  copy.contentEditable = "false"
+  copy.setAttribute("aria-label", "Copy code")
+  copy.title = "Copy code"
+  const icon = document.createElement("span")
+  icon.className = "hero-document-duplicate"
+  icon.setAttribute("aria-hidden", "true")
+  copy.append(icon)
+  dom.append(gutter, pre, copy)
+
+  const update = current => {
+    if (current.type !== schema.nodes.code_block) return false
+    const count = current.textContent.split("\n").length
+    gutter.textContent = Array.from({length: count}, (_, index) => index + 1).join("\n")
+    return true
+  }
+  update(node)
+  return {
+    dom, contentDOM, update,
+    stopEvent: event => copy.contains(event.target),
+    ignoreMutation: mutation => gutter.contains(mutation.target) || copy.contains(mutation.target)
+  }
 }
 
 function blockAt(doc, index) {
@@ -154,6 +329,7 @@ function deleteBlock(state, index) {
 
 const insertOptions = [
   ["table", "▦", "Table", "Organize information in rows and columns"],
+  ["code_block", "</>", "Code block", "Keep code and terminal commands on separate lines"],
   ["task", "☑", "Action item", "Add an item to a task list"],
   ["image", "▧", "Image", "Attach an image from your device"],
   ["mention", "@", "Mention", "Find someone in this workspace"],
@@ -193,6 +369,13 @@ export const MentionPicker = {
     const matches = form.querySelector("#doc-mention-matches")
     const members = toolbar.querySelector("[data-members]")
     const blocks = form.querySelector("[data-block-picker]")
+    const bodyImageInput = form.querySelector("[data-body-image-input]")
+    const imageStatus = form.querySelector("[data-body-image-status]")
+    const savedImages = JSON.parse(this.el.dataset.inlineImages || "{}")
+    const localImages = new Map()
+    this.localImages = localImages
+    let pendingClipboard = []
+    let clipboardImages = []
     const writing = this.el.parentElement
     const controls = writing.querySelector("#doc-block-controls")
     const blockMenu = writing.querySelector("#doc-block-menu")
@@ -236,6 +419,61 @@ export const MentionPicker = {
       }
     }
     let view
+    const formatCodeBlocks = async () => {
+      const candidates = []
+      view.state.doc.forEach(node => {
+        if (node.type === schema.nodes.code_block) candidates.push(node)
+      })
+      const results = await Promise.all(candidates.map(async node => ({
+        node, text: await formatDocumentationCode(node.textContent)
+      })))
+      if (this.destroying) return
+      const tr = view.state.tr
+      const replacements = new Map(results.filter(({node, text}) => node.textContent !== text).map(result => [result.node, result.text]))
+      view.state.doc.forEach((node, pos) => {
+        const text = replacements.get(node)
+        if (text === undefined) return
+        tr.replaceWith(tr.mapping.map(pos + 1), tr.mapping.map(pos + node.nodeSize - 1),
+          text ? schema.text(text) : Fragment.empty)
+      })
+      if (tr.docChanged) view.dispatch(tr.setMeta("addToHistory", false))
+    }
+    const prepareImage = (file, alt) => {
+      if (!acceptsImage(file)) {
+        imageStatus.textContent = "Choose a PNG, JPEG, WebP, SVG, or GIF image up to 10 MB."
+        return null
+      }
+      const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
+      const extension = file.type.split("/")[1].replace("+xml", "")
+      const name = file.name && /\.(?:png|jpe?g|webp|svg|gif)$/i.test(file.name) ? file.name : `image.${extension}`
+      localImages.set(key, {src: URL.createObjectURL(file), name: alt || name})
+      const upload = new File([file], `devloom-inline-${key}--${name}`, {type: file.type})
+      return {key, upload}
+    }
+    const insertImages = (files, position) => {
+      imageStatus.textContent = ""
+      const prepared = files.map(file => prepareImage(file)).filter(Boolean)
+      if (!prepared.length) return
+      const {state} = view
+      let tr = state.tr
+      if (position !== undefined) tr.setSelection(Selection.near(tr.doc.resolve(position)))
+      const images = prepared.map(({key}) => schema.nodes.doc_image.create({key}))
+      if (tr.selection.$from.depth > 1 || tr.selection.$from.parent.type.spec.code) {
+        tr.insert(tr.selection.$from.after(1), images)
+      } else {
+        tr.replaceSelection(new Slice(Fragment.fromArray(images), 0, 0))
+      }
+      const finalImage = images.at(-1)
+      let after
+      tr.doc.forEach((node, offset) => { if (node === finalImage) after = offset + node.nodeSize })
+      if (after !== undefined) {
+        if (!tr.doc.nodeAt(after)?.isTextblock) tr.insert(after, schema.nodes.paragraph.create())
+        tr.setSelection(TextSelection.create(tr.doc, after + 1))
+      }
+      view.dispatch(addImageEdges(tr).scrollIntoView())
+      view.focus()
+      this.upload("images", prepared.map(image => image.upload))
+    }
     const blockElement = index => {
       const block = blockAt(view.state.doc, index)
       return block && view.nodeDOM(block.pos)
@@ -342,7 +580,7 @@ export const MentionPicker = {
       }
       if (name === "info") return insert("> Add your information here", "/", true)
       if (name === "contents") return insert("[[Table of contents]]", "/", true)
-      if (name === "image") return form.querySelector(".dl-upload input[type=file]").click()
+      if (name === "image") return bodyImageInput.click()
       if (name === "header-image") return form.querySelector(".dl-title-tools input[type=file]").click()
       if (name === "mention") {
         const {$from} = view.state.selection
@@ -464,10 +702,31 @@ export const MentionPicker = {
         matches.style.top = `${caret.top - area.top - matches.offsetHeight - 6}px`
       }
     }
+    const editorState = EditorState.create({schema, doc: readBody(source.value), plugins: [history(), keymap(shortcuts), keymap(baseKeymap)]})
     view = new EditorView(this.el, {
-      state: EditorState.create({schema, doc: readBody(source.value), plugins: [history(), keymap(shortcuts), keymap(baseKeymap)]}),
+      state: editorState.apply(addImageEdges(editorState.tr).setMeta("addToHistory", false)),
       attributes: {role: "textbox", "aria-label": "Content", "aria-multiline": "true"},
       nodeViews: {
+        code_block: numberedCodeView,
+        doc_image(node) {
+          const dom = document.createElement("figure")
+          dom.className = "dl-inline-image"
+          const {key, src, alt} = node.attrs
+          if (key) dom.dataset.docInlineKey = key
+          const image = src ? {src, name: alt} : localImages.get(key) || savedImages[key]
+          if (image) {
+            const img = document.createElement("img")
+            img.src = image.src
+            img.alt = image.name
+            img.draggable = false
+            img.referrerPolicy = "no-referrer"
+            img.loading = "lazy"
+            dom.append(img)
+          } else {
+            dom.textContent = "Image unavailable"
+          }
+          return {dom}
+        },
         mention(node) {
           const dom = document.createElement("span")
           const {email} = node.attrs
@@ -480,7 +739,71 @@ export const MentionPicker = {
         }
       },
       clipboardTextParser: text => Slice.maxOpen(readBody(text).content),
+      handleDOMEvents: {
+        paste: (_view, event) => {
+          imageStatus.textContent = ""
+          clipboardImages = Array.from(event.clipboardData?.files || []).filter(acceptsImage)
+          clearTimeout(this.formatTimer)
+          this.formatTimer = setTimeout(formatCodeBlocks, 0)
+          return false
+        }
+      },
+      transformPastedHTML: html => {
+        pendingClipboard = []
+        return normalizeDocumentationHTML(html, (file, alt) => {
+          const prepared = prepareImage(file, alt)
+          if (prepared) pendingClipboard.push(prepared)
+          return prepared?.key
+        }, key => localImages.has(key) || Boolean(savedImages[key]), () => {
+          imageStatus.textContent = "An image wasn’t available on the clipboard. Copy the image itself or upload the file to insert it."
+        }, () => clipboardImages.shift())
+      },
+      handlePaste: (_view, event, slice) => {
+        const clipboard = event.clipboardData
+        const html = clipboard?.getData("text/html")
+        const embedded = html ? pendingClipboard : []
+        pendingClipboard = []
+        clipboardImages = []
+        const files = Array.from(clipboard?.files || []).filter(file => file.type.startsWith("image/"))
+        if (!embedded.length && files.length && !slice.content.textBetween(0, slice.content.size).trim()) {
+          insertImages(files)
+          return true
+        }
+        const {$from} = view.state.selection
+        const opensWithBlock = $from.depth === 1 && !$from.parent.content.size &&
+          slice.content.firstChild?.isBlock && slice.content.firstChild.type !== schema.nodes.paragraph
+        if (embedded.length || opensWithBlock) {
+          const content = opensWithBlock ? new Slice(slice.content, 0, 0) : slice
+          const tr = view.state.tr.replaceSelection(content)
+          view.dispatch(addImageEdges(tr).scrollIntoView())
+          if (embedded.length) this.upload("images", embedded.map(image => image.upload))
+          return true
+        }
+        if (!files.length || html) return false
+        insertImages(files)
+        return true
+      },
+      handleDrop: (_view, event, _slice, moved) => {
+        if (moved || !event.dataTransfer?.files.length) return false
+        event.stopPropagation()
+        const files = Array.from(event.dataTransfer.files)
+        const position = view.posAtCoords({left: event.clientX, top: event.clientY})?.pos
+        insertImages(files, position)
+        return true
+      },
       handleKeyDown: (_view, event) => {
+        const {selection} = view.state
+        if (selection instanceof NodeSelection && selection.node.type === schema.nodes.doc_image &&
+            ["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) {
+          const before = event.key === "ArrowUp" || (event.key === "Enter" && event.shiftKey)
+          const pos = before ? selection.from : selection.to
+          const adjacent = view.state.doc.resolve(pos)[before ? "nodeBefore" : "nodeAfter"]
+          const tr = view.state.tr
+          if (!adjacent?.isTextblock || event.key === "Enter") tr.insert(pos, schema.nodes.paragraph.create())
+          const inside = before && !tr.docChanged ? pos - 1 : pos + 1
+          view.dispatch(tr.setSelection(TextSelection.create(tr.doc, inside)).scrollIntoView())
+          return true
+        }
         if (event.key === "Escape") hideSuggestions()
         const first = matches.querySelector("button")
         if (event.key === "Enter" && first) {
@@ -507,8 +830,13 @@ export const MentionPicker = {
       }
     })
     this.view = view
+    formatCodeBlocks()
     this.listeners = new AbortController()
     const options = {signal: this.listeners.signal}
+    bodyImageInput.addEventListener("change", () => {
+      if (bodyImageInput.files.length) insertImages(Array.from(bodyImageInput.files))
+      bodyImageInput.value = ""
+    }, options)
     bindDocumentationAppearance(form, options)
     updateFormatting(view.state)
     placeControls(0)
@@ -742,9 +1070,12 @@ export const MentionPicker = {
     }, options)
   },
   destroyed() {
+    this.destroying = true
+    clearTimeout(this.formatTimer)
     if (this.speaking) speechSynthesis.cancel()
     clearTimeout(this.copyFeedback)
     this.listeners.abort()
     this.view.destroy()
+    for (const {src} of this.localImages.values()) URL.revokeObjectURL(src)
   }
 }
