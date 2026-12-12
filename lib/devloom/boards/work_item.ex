@@ -3,6 +3,8 @@ defmodule Devloom.Boards.WorkItem do
   use Ecto.Schema
   import Ecto.Changeset
 
+  alias Devloom.Boards.DescriptionFormatting
+
   @statuses ~w(backlog todo in_progress in_review done)
   @types [:feature, :task, :bug]
   @priorities [:low, :medium, :high, :urgent]
@@ -10,17 +12,19 @@ defmodule Devloom.Boards.WorkItem do
   schema "work_items" do
     field :title, :string
     field :description, :string, default: ""
+    field :description_formatting, :string, load_in_query: false
     field :status, :string
     field :type, Ecto.Enum, values: @types, default: :task
     field :priority, Ecto.Enum, values: @priorities, default: :medium
     field :labels, {:array, :string}, default: []
-    # A plain name until accounts and board memberships are introduced.
+    # Historical assignments entered before workspace members were selectable.
     field :assignee, :string
     field :estimate, :integer
     field :position, :integer, default: 0
     field :lock_version, :integer, default: 1
 
     belongs_to :board, Devloom.Boards.Board
+    belongs_to :assignee_membership, Devloom.Workspaces.Membership
 
     timestamps(type: :utc_datetime)
   end
@@ -34,11 +38,13 @@ defmodule Devloom.Boards.WorkItem do
     |> cast(normalize_attrs(attrs), [
       :title,
       :description,
+      :description_formatting,
       :status,
       :type,
       :priority,
       :labels,
       :assignee,
+      :assignee_membership_id,
       :estimate
     ])
     |> update_change(:title, &trim_text/1)
@@ -50,6 +56,7 @@ defmodule Devloom.Boards.WorkItem do
     end)
     |> validate_required([:title, :status, :type, :priority])
     |> validate_length(:title, max: 180)
+    |> DescriptionFormatting.apply()
     |> validate_length(:description, max: 10_000)
     |> validate_length(:assignee, max: 100)
     |> validate_length(:labels, max: 8)
@@ -62,6 +69,9 @@ defmodule Devloom.Boards.WorkItem do
     end)
     |> validate_number(:estimate, greater_than_or_equal_to: 0, less_than_or_equal_to: 100)
     |> foreign_key_constraint(:board_id)
+    |> foreign_key_constraint(:assignee_membership_id,
+      message: "select a current workspace member"
+    )
     |> foreign_key_constraint(:status,
       name: :work_items_column_fkey,
       message: "select an available column"

@@ -1,0 +1,7 @@
+{
+  "name": "devloom-assets",
+  "private": true,
+  "dependencies": {
+    "ckeditor5": "49.2.1"
+  }
+}

@@ -3,7 +3,10 @@ defmodule DevloomWeb.BoardLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Devloom.Accounts.Scope
+  alias Devloom.AccountsFixtures
   alias Devloom.Boards
+  alias Devloom.Workspaces
 
   setup %{conn: conn} do
     setup_workspace(conn)
@@ -26,7 +29,8 @@ defmodule DevloomWeb.BoardLiveTest do
 
   test "creating an item validates input and persists all editable fields", %{
     conn: conn,
-    board: board
+    board: board,
+    scope: scope
   } do
     {:ok, view, _html} = live(conn, board_path(conn))
 
@@ -49,7 +53,7 @@ defmodule DevloomWeb.BoardLiveTest do
         type: "feature",
         priority: "high",
         estimate: "5",
-        assignee: "Alex",
+        assignee_membership_id: scope.membership.id,
         labels: "Accessibility, Frontend"
       }
     )
@@ -62,7 +66,7 @@ defmodule DevloomWeb.BoardLiveTest do
     assert item.type == :feature
     assert item.priority == :high
     assert item.estimate == 5
-    assert item.assignee == "Alex"
+    assert item.assignee_membership_id == scope.membership.id
     assert item.labels == ["Accessibility", "Frontend"]
     refute has_element?(view, "#work-item-dialog")
     refute has_element?(view, "#empty-board")
@@ -83,6 +87,134 @@ defmodule DevloomWeb.BoardLiveTest do
     view |> element("#close-work-item") |> render_click()
     refute has_element?(view, "#work-item-dialog")
     assert has_element?(view, "#total-items[data-count='0']")
+  end
+
+  test "assignees come from the current workspace and are cleared when a member leaves", %{
+    conn: conn,
+    scope: scope
+  } do
+    member = AccountsFixtures.user_fixture(%{name: "Priya"})
+    {:ok, _invitation, token} = Workspaces.create_invitation(scope, %{email: member.email})
+    {:ok, workspace} = Workspaces.accept_invitation(Scope.for_user(member), token)
+    {:ok, member_scope} = Workspaces.fetch_scope(Scope.for_user(member), workspace.id)
+    membership_id = member_scope.membership.id
+
+    outsider = AccountsFixtures.user_fixture(%{name: "Outside member"}) |> Scope.for_user()
+    {:ok, other_workspace} = Workspaces.create_workspace(outsider, %{name: "Other workspace"})
+    {:ok, outsider_scope} = Workspaces.fetch_scope(outsider, other_workspace.id)
+    foreign_id = outsider_scope.membership.id
+
+    assert {:error, changeset} =
+             Boards.create_work_item(scope, %{
+               title: "Foreign assignment",
+               assignee_membership_id: foreign_id
+             })
+
+    assert {"select a current workspace member", _} =
+             Keyword.fetch!(changeset.errors, :assignee_membership_id)
+
+    {:ok, view, _html} = live(conn, board_path(conn))
+    view |> element("#new-work-item") |> render_click()
+
+    select = "#work_item_assignee_membership_id"
+    assert has_element?(view, "#{select} option[value='#{membership_id}']", "Priya")
+    refute has_element?(view, "#{select} option[value='#{foreign_id}']")
+
+    view
+    |> form("#work-item-form",
+      work_item: %{title: "Member assignment", assignee_membership_id: membership_id}
+    )
+    |> render_submit()
+
+    [item] = Boards.list_work_items(scope)
+    assert item.assignee_membership_id == membership_id
+    assert has_element?(view, "#work-item-#{item.id} .card-assignee", "Priya")
+    assert Boards.list_work_items(scope, %{"assignee" => "unassigned"}) == []
+
+    view |> element("#edit-item-#{item.id}") |> render_click()
+    assert has_element?(view, "#{select} option[value='#{membership_id}'][selected]")
+
+    assert {:ok, _workspace} = Workspaces.remove_member(scope, membership_id)
+    refute has_element?(view, "#{select} option[value='#{membership_id}']")
+    assert has_element?(view, "#work-item-#{item.id} .card-assignee", "Unassigned")
+    assert [%{id: item_id}] = Boards.list_work_items(scope, %{"assignee" => "unassigned"})
+    assert item_id == item.id
+  end
+
+  test "historical names are retained until the assignee is explicitly changed", %{
+    conn: conn,
+    board: board
+  } do
+    item = create_item(board, %{assignee: "Historical name"})
+    {:ok, view, _html} = live(conn, board_path(conn))
+    view |> element("#edit-item-#{item.id}") |> render_click()
+
+    assert has_element?(view, "#legacy-assignee-hint", "Historical name")
+    refute has_element?(view, "#work_item_assignee_membership_id option", "Historical name")
+
+    view |> form("#work-item-form", work_item: %{title: "Revised title"}) |> render_submit()
+    assert Boards.get_work_item(board, item.id).assignee == "Historical name"
+
+    view |> element("#edit-item-#{item.id}") |> render_click()
+    view |> form("#work-item-form", work_item: %{assignee_membership_id: "0"}) |> render_submit()
+
+    assert is_nil(Boards.get_work_item(board, item.id).assignee)
+    assert has_element?(view, "#work-item-#{item.id} .card-assignee", "Unassigned")
+  end
+
+  test "description formatting survives validation and reopening while cards show searchable text",
+       %{
+         conn: conn,
+         board: board
+       } do
+    formatting =
+      Jason.encode!([
+        [["Find this text", %{"bold" => true, "fontFamily" => "Georgia, serif"}]],
+        [["Another line", %{"italic" => true, "fontSize" => "big"}]]
+      ])
+
+    {:ok, view, _html} = live(conn, board_path(conn))
+    view |> element("#new-work-item") |> render_click()
+
+    assert has_element?(view, "#work-item-form [phx-hook='WorkItemDescription']")
+    assert has_element?(view, "#work-item-form #work_item_description_formatting[type='hidden']")
+
+    view
+    |> form("#work-item-form", work_item: %{title: ""})
+    |> render_submit(%{"work_item" => %{"description_formatting" => formatting}})
+
+    assert has_element?(view, "#work-item-form")
+    assert Boards.list_work_items(board) == []
+
+    view
+    |> form("#work-item-form", work_item: %{title: "Formatted description"})
+    |> render_submit(%{"work_item" => %{"description_formatting" => formatting}})
+
+    [item] = Boards.list_work_items(board, %{"q" => "Find this text"})
+    assert item.description == "Find this text\nAnother line"
+    assert Boards.get_work_item(board, item.id).description_formatting == formatting
+    assert has_element?(view, "#work-item-#{item.id} .card-description", "Find this text")
+
+    view |> element("#edit-item-#{item.id}") |> render_click()
+
+    assert has_element?(
+             view,
+             ~s(#work_item_description_formatting[value='#{formatting}'])
+           )
+  end
+
+  test "invalid description styles are rejected", %{conn: conn, board: board} do
+    {:ok, view, _html} = live(conn, board_path(conn))
+    view |> element("#new-work-item") |> render_click()
+
+    formatting = Jason.encode!([[["Text", %{"fontFamily" => "unknown"}]]])
+
+    view
+    |> form("#work-item-form", work_item: %{title: "Invalid styles", description: "Text"})
+    |> render_submit(%{"work_item" => %{"description_formatting" => formatting}})
+
+    assert has_element?(view, "#work-item-form", "contains unsupported formatting")
+    assert Boards.list_work_items(board) == []
   end
 
   test "editing updates the item and its streamed column", %{conn: conn, board: board} do

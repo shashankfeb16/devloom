@@ -23,6 +23,8 @@ end
 config :devloom, DevloomWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+config :devloom, :ckeditor_license_key, System.get_env("CKEDITOR_LICENSE_KEY", "GPL")
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :devloom, DevloomWeb.Endpoint,

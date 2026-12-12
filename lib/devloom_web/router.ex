@@ -37,6 +37,10 @@ defmodule DevloomWeb.Router do
   scope "/", DevloomWeb do
     pipe_through [:browser, :require_authenticated_user]
 
+    get "/workspaces/:workspace_id/board/items/:item_id/attachments/:id",
+        WorkItemAttachmentController,
+        :show
+
     live_session :authenticated,
       on_mount: [{DevloomWeb.UserAuth, :ensure_authenticated}] do
       live "/workspaces", WorkspaceLive

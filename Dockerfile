@@ -2,7 +2,7 @@
 FROM elixir:1.19.7-otp-28-slim@sha256:b0082436839969c6eac09ee99515980322d8ecadd302ff7b9fd6547aa24cddf9
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential git ca-certificates curl inotify-tools \
+    && apt-get install -y --no-install-recommends build-essential git ca-certificates curl inotify-tools npm \
     && rm -rf /var/lib/apt/lists/*
 
 # Leave MIX_ENV unset: Mix defaults to dev and automatically selects test for tests.

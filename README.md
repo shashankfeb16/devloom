@@ -25,7 +25,7 @@ Invitation links are shown once to the owner and only token hashes are stored in
 New boards start with five workflow columns: **Backlog → To do → In progress → In review → Done**. Select **Configure board** to adapt this workflow to your team.
 
 - **Create:** select **New work item**, or use a column's **+** button to prefill its status.
-- **Read and edit:** select a card title to open its details panel. Work items support a title, description, type (feature/task/bug), priority, status, story points, comma-separated labels, and an optional assignee name.
+- **Read and edit:** select a card title to open its details panel. Work items support a title, description, type (feature/task/bug), priority, status, story points, comma-separated labels, and an optional workspace member as assignee.
 - **Move:** drag a card to another column or between cards to reorder it. On touch screens, drag the three-dot handle. Alternatively, focus that handle, press Space, choose a position with the arrow keys, and press Space again to save. Status can also be changed in the editor.
 - **Delete:** select **Delete** in the details panel and confirm the inline prompt.
 - **Find:** search titles and descriptions or filter by type, priority, and unassigned work. Switch between **Board** and **Work items** to inspect the same work in a compact list.
@@ -41,7 +41,9 @@ Existing boards keep their workflow and cards when the migration runs. Removed d
 
 Changes persist in PostgreSQL. Open the same board in two browser tabs to see creates, edits, deletes, and moves synchronize without refreshing. Phoenix PubSub publishes changes after transactions commit. Board-level database locks keep simultaneous moves ordered, and version checks prevent an older editor from overwriting a newer change. A stale editor keeps its draft and offers to load the latest version.
 
-All board reads, edits, and live subscriptions resolve the signed-in user's current workspace membership. Assignees remain editable text names. The development server is published only on localhost by default; teammates on other computers need a shared deployment.
+All board reads, edits, and live subscriptions resolve the signed-in user's current workspace membership. When someone leaves a workspace, their tickets become unassigned. The development server is published only on localhost by default; teammates on other computers need a shared deployment.
+
+Ticket descriptions use CKEditor in GPL mode by default. Set `CKEDITOR_LICENSE_KEY` to a self-hosted commercial key if the deployment uses one. Docker installs the editor from the checked-in npm lockfile. For a host-based setup, run `mix assets.setup` before building assets.
 
 ## Use Team chat
 

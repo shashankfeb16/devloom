@@ -2,7 +2,8 @@ defmodule DevloomWeb.BoardLive do
   use DevloomWeb, :live_view
 
   alias Devloom.Boards
-  alias Devloom.Boards.{Column, WorkItem}
+  alias Devloom.Boards.{Column, WorkItem, WorkItemAttachment}
+  alias Devloom.Workspaces
 
   @empty_filters %{"q" => "", "type" => "", "priority" => "", "assignee" => ""}
 
@@ -29,13 +30,22 @@ defmodule DevloomWeb.BoardLive do
         filter_form: to_form(@empty_filters, as: :filters),
         item: nil,
         form: nil,
+        description_editor_revision: 0,
+        description_license_key: Application.get_env(:devloom, :ckeditor_license_key, "GPL"),
+        attachment_notice: nil,
         editor_notice: nil,
         editor_deleted?: false,
         confirm_delete?: false,
         help_open?: params["help"] == "1"
       )
+      |> allow_upload(:attachments,
+        accept: :any,
+        max_entries: WorkItemAttachment.max_entries(),
+        max_file_size: WorkItemAttachment.max_file_size(),
+        auto_upload: true
+      )
 
-    {:ok, refresh_board(socket)}
+    {:ok, socket |> assign_assignees() |> refresh_board()}
   end
 
   @impl true
@@ -60,52 +70,70 @@ defmodule DevloomWeb.BoardLive do
   end
 
   def handle_event("close_item", _params, socket) do
-    {:noreply,
-     assign(socket,
-       item: nil,
-       form: nil,
-       confirm_delete?: false,
-       editor_notice: nil,
-       editor_deleted?: false
-     )}
+    {:noreply, close_editor(socket)}
   end
 
-  def handle_event("validate_item", %{"work_item" => attrs}, socket) do
+  def handle_event("remove_item_attachment", %{"ref" => ref}, socket) do
+    if Enum.any?(socket.assigns.uploads.attachments.entries, &(&1.ref == ref)) do
+      {:noreply, socket |> cancel_upload(:attachments, ref) |> assign(attachment_notice: nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event(
+        "validate_item",
+        %{"work_item" => attrs},
+        %{assigns: %{item: %WorkItem{}}} = socket
+      ) do
     changeset =
       socket.assigns.item |> Boards.change_work_item(attrs) |> Map.put(:action, :validate)
 
     {:noreply, assign(socket, form: item_form(changeset))}
   end
 
-  def handle_event("save_item", %{"work_item" => attrs}, socket) do
+  def handle_event(
+        "save_item",
+        %{"work_item" => attrs},
+        %{assigns: %{item: %WorkItem{} = item}} = socket
+      ) do
+    scope = socket.assigns.current_scope
+
     result =
-      if socket.assigns.item.id do
-        Boards.update_work_item(socket.assigns.current_scope, socket.assigns.item, attrs)
+      if item.id do
+        Boards.update_work_item(scope, item, attrs)
       else
-        Boards.create_work_item(socket.assigns.current_scope, attrs)
+        with {:ok, attachments} <- read_item_attachments(socket) do
+          Boards.create_work_item(scope, attrs, attachments)
+        end
       end
 
     case result do
       {:ok, _item} ->
         {:noreply,
          socket
-         |> assign(
-           item: nil,
-           form: nil,
-           editor_notice: nil,
-           editor_deleted?: false,
-           confirm_delete?: false
-         )
+         |> close_editor()
          |> put_flash(:info, "Work item saved. Your board is up to date.")
          |> refresh_board()}
 
       {:error, %Ecto.Changeset{} = changeset} ->
-        {:noreply, assign(socket, form: item_form(changeset))}
+        {:noreply, assign(socket, form: item_form(changeset), attachment_notice: nil)}
+
+      {:error, reason}
+      when reason in [:invalid_attachments, :attachments_pending, :attachment_read_failed] ->
+        {:noreply,
+         assign(socket,
+           form: item_form(Boards.change_work_item(item, attrs)),
+           attachment_notice: attachment_error(reason)
+         )}
 
       {:error, reason} ->
         {:noreply, editor_error(socket, reason)}
     end
   end
+
+  def handle_event(event, _params, socket) when event in ["validate_item", "save_item"],
+    do: {:noreply, socket}
 
   def handle_event("delete_item", _params, socket) do
     {:noreply, assign(socket, confirm_delete?: true)}
@@ -193,7 +221,8 @@ defmodule DevloomWeb.BoardLive do
   def handle_event("configure_board", _params, socket) do
     {:noreply,
      socket
-     |> assign(settings_open?: true, item: nil, form: nil, help_open?: false)
+     |> close_editor()
+     |> assign(settings_open?: true, help_open?: false)
      |> new_column_form()
      |> refresh_board()}
   end
@@ -337,7 +366,33 @@ defmodule DevloomWeb.BoardLive do
     {:noreply, socket}
   end
 
-  def handle_info({:workspace_access_changed, _workspace_id}, socket), do: {:noreply, socket}
+  def handle_info({:workspace_access_changed, _workspace_id}, socket) do
+    {:noreply, socket |> assign_assignees() |> refresh_board()}
+  end
+
+  defp assign_assignees(socket) do
+    members =
+      socket.assigns.current_scope
+      |> Workspaces.list_members()
+      |> Enum.sort_by(&{String.downcase(&1.user.name), &1.user.email})
+
+    name_counts = Enum.frequencies_by(members, &String.downcase(&1.user.name))
+
+    member_options =
+      Enum.map(members, fn %{id: id, user: user} ->
+        label =
+          if name_counts[String.downcase(user.name)] > 1,
+            do: "#{user.name} (#{user.email})",
+            else: user.name
+
+        {label, id}
+      end)
+
+    assign(socket,
+      assignee_names: Map.new(members, &{&1.id, &1.user.name}),
+      assignee_options: [{"Unassigned", 0} | member_options]
+    )
+  end
 
   defp new_column_form(socket) do
     assign(socket,
@@ -427,16 +482,77 @@ defmodule DevloomWeb.BoardLive do
   end
 
   defp open_editor(socket, item) do
-    assign(socket,
+    attachments =
+      if item.id,
+        do: Boards.list_work_item_attachments(socket.assigns.current_scope, item),
+        else: []
+
+    socket
+    |> close_editor()
+    |> assign(
       settings_open?: false,
       help_open?: false,
       item: item,
       form: item_form(Boards.change_work_item(item)),
+      description_editor_revision: socket.assigns.description_editor_revision + 1,
+      has_item_attachments?: attachments != []
+    )
+    |> stream(:item_attachments, attachments, reset: true)
+  end
+
+  defp close_editor(socket) do
+    socket.assigns.uploads.attachments.entries
+    |> Enum.reduce(socket, fn entry, socket -> cancel_upload(socket, :attachments, entry.ref) end)
+    |> assign(
+      item: nil,
+      form: nil,
+      attachment_notice: nil,
       editor_notice: nil,
       editor_deleted?: false,
       confirm_delete?: false
     )
   end
+
+  defp read_item_attachments(socket) do
+    upload = socket.assigns.uploads.attachments
+
+    case {upload.errors, uploaded_entries(socket, :attachments)} do
+      {[_ | _], _} ->
+        {:error, :invalid_attachments}
+
+      {[], {_, [_ | _]}} ->
+        {:error, :attachments_pending}
+
+      {[], {_, []}} ->
+        consume_uploaded_entries(socket, :attachments, fn %{path: path}, entry ->
+          # Keep the temporary file available until the ticket transaction succeeds.
+          {:postpone, {entry.client_name, File.read(path)}}
+        end)
+        |> Enum.reduce_while({:ok, []}, fn
+          {name, {:ok, content}}, {:ok, attachments} ->
+            {:cont, {:ok, [{name, content} | attachments]}}
+
+          {_name, {:error, _reason}}, _acc ->
+            {:halt, {:error, :attachment_read_failed}}
+        end)
+    end
+  end
+
+  defp attachment_error(:invalid_attachments),
+    do: "Remove any files with errors before creating the work item."
+
+  defp attachment_error(:attachments_pending), do: "Wait for the attachments to finish uploading."
+
+  defp attachment_error(:attachment_read_failed),
+    do: "A file could not be read. Remove it and choose it again."
+
+  defp attachment_error(:too_many_files),
+    do: "Choose up to #{WorkItemAttachment.max_entries()} files."
+
+  defp attachment_error(:too_large),
+    do: "This file is larger than #{WorkItemAttachment.max_file_size() |> div(1024 * 1024)} MB."
+
+  defp attachment_error(_reason), do: "Upload failed. Remove this file and choose it again."
 
   defp item_form(changeset) do
     to_form(changeset, as: :work_item)
@@ -479,6 +595,109 @@ defmodule DevloomWeb.BoardLive do
   defp initials(name),
     do:
       name |> String.split() |> Enum.take(2) |> Enum.map_join(&String.first/1) |> String.upcase()
+
+  attr :upload, Phoenix.LiveView.UploadConfig, required: true
+  attr :notice, :string, default: nil
+
+  defp attachment_picker(assigns) do
+    ~H"""
+    <section id="work-item-attachments" class="mb-5 space-y-2" aria-label="Attachments">
+      <div id="work-item-attachment-dropzone" phx-drop-target={@upload.ref}>
+        <p id="attachment-limits" class="sr-only">
+          Up to {@upload.max_entries} files, {div(@upload.max_file_size, 1024 * 1024)} MB each
+        </p>
+        <.live_file_input
+          upload={@upload}
+          class="sr-only peer"
+          aria-labelledby="add-work-item-files"
+          aria-describedby="attachment-limits"
+        />
+        <label
+          for={@upload.ref}
+          class="flex min-h-[102px] w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-xs border border-dashed border-[#aeb8c8] bg-[#f8f9fb] px-3 py-3 text-center transition-colors hover:border-blue-400 hover:bg-blue-50 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 peer-focus-visible:ring-offset-2 motion-reduce:transition-none [.phx-drop-target-active_&]:border-blue-500 [.phx-drop-target-active_&]:bg-blue-100"
+        >
+          <.icon name="hero-cloud-arrow-up-solid" class="mb-1 size-7 text-[#aab7ca]" />
+          <span id="add-work-item-files" class="text-sm leading-tight font-semibold text-slate-800">
+            Upload a File
+          </span>
+          <span class="text-xs leading-tight text-slate-500">Drag and drop files here</span>
+        </label>
+      </div>
+
+      <p
+        :for={error <- upload_errors(@upload)}
+        class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
+        role="alert"
+      >
+        {attachment_error(error)}
+      </p>
+      <p
+        :if={@notice}
+        id="attachment-notice"
+        class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
+        role="alert"
+      >
+        {@notice}
+      </p>
+
+      <ul :if={@upload.entries != []} id="pending-item-attachments" class="space-y-2">
+        <li
+          :for={entry <- @upload.entries}
+          id={"pending-attachment-#{entry.ref}"}
+          class="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs has-[[role=alert]]:border-red-200 has-[[role=alert]]:bg-red-50/50"
+        >
+          <span class="grid size-8 shrink-0 place-items-center rounded-md bg-blue-50 text-blue-600">
+            <.icon name="hero-document" class="size-4" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <span class="block truncate font-medium text-slate-800" title={entry.client_name}>
+              {entry.client_name}
+            </span>
+            <%= case upload_errors(@upload, entry) do %>
+              <% [] -> %>
+                <div class="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
+                  <span>{attachment_size(entry.client_size)}</span>
+                  <span :if={!entry.done?} class="tabular-nums">Uploading · {entry.progress}%</span>
+                </div>
+                <progress
+                  :if={!entry.done?}
+                  class="mt-1.5 block h-1.5 w-full accent-blue-600"
+                  max="100"
+                  value={entry.progress}
+                  aria-label={"Uploading #{entry.client_name}"}
+                />
+              <% errors -> %>
+                <p :for={error <- errors} class="mt-0.5 text-red-700" role="alert">
+                  {attachment_error(error)}
+                </p>
+            <% end %>
+          </div>
+          <span
+            :if={entry.done?}
+            class="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-700"
+          >
+            <.icon name="hero-check-circle" class="size-4" />
+            <span class="max-[360px]:sr-only">Ready</span>
+          </span>
+          <button
+            id={"remove-attachment-#{entry.ref}"}
+            type="button"
+            class="grid size-9 shrink-0 cursor-pointer place-items-center rounded-md text-slate-500 transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none"
+            phx-click="remove_item_attachment"
+            phx-value-ref={entry.ref}
+            aria-label={"Remove #{entry.client_name}"}
+          >
+            <.icon name="hero-x-mark" class="size-4" />
+          </button>
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
+  defp attachment_size(bytes) when bytes < 1024, do: "#{bytes} B"
+  defp attachment_size(bytes) when bytes < 1024 * 1024, do: "#{Float.round(bytes / 1024, 1)} KB"
+  defp attachment_size(bytes), do: "#{Float.round(bytes / (1024 * 1024), 1)} MB"
 
   @impl true
   def render(assigns) do
@@ -721,15 +940,16 @@ defmodule DevloomWeb.BoardLive do
                   <div :if={item.labels != []} class="card-labels">
                     <span :for={label <- item.labels} class="card-label">{label}</span>
                   </div>
+                  <% assignee = Map.get(@assignee_names, item.assignee_membership_id) || item.assignee %>
                   <footer class="card-footer">
-                    <span class="card-assignee" title={item.assignee || "Unassigned"}><span class={[
+                    <span class="card-assignee" title={assignee || "Unassigned"}><span class={[
                       "assignee-avatar",
-                      is_nil(item.assignee) && "unassigned"
-                    ]}><%= if item.assignee do %>
-                      {initials(item.assignee)}
+                      is_nil(assignee) && "unassigned"
+                    ]}><%= if assignee do %>
+                      {initials(assignee)}
                     <% else %>
                       <.icon name="hero-user" class="size-3" />
-                    <% end %></span><span>{item.assignee || "Unassigned"}</span></span><span
+                    <% end %></span><span>{assignee || "Unassigned"}</span></span><span
                       class="card-priority"
                       data-priority={item.priority}
                       title={"#{priority_label(item.priority)} priority"}
@@ -824,15 +1044,84 @@ defmodule DevloomWeb.BoardLive do
                 required
                 data-autofocus
               />
-              <.input
-                field={@form[:description]}
-                type="textarea"
-                label="Description"
-                class="form-input description-input"
-                placeholder="Add the details, context, and a definition of done…"
-                rows="6"
-                maxlength="10000"
+              <div class="fieldset">
+                <span id="work-item-description-label" class="label">Description</span>
+                <div
+                  id={"work-item-description-editor-#{@description_editor_revision}"}
+                  class="description-editor"
+                  phx-hook="WorkItemDescription"
+                  phx-update="ignore"
+                  data-license-key={@description_license_key}
+                >
+                  <div data-description-source></div>
+                  <.input
+                    type="hidden"
+                    field={@form[:description_formatting]}
+                    data-description-formatting
+                  />
+                  <.input
+                    type="textarea"
+                    id={@form[:description].id}
+                    name={@form[:description].name}
+                    value={@form[:description].value}
+                    class="form-input description-input"
+                    aria-labelledby="work-item-description-label"
+                    placeholder="Add the details, context, and a definition of done…"
+                    rows="6"
+                    maxlength="10000"
+                    phx-debounce="300"
+                  />
+                  <p data-description-error hidden class="mt-1.5 text-xs text-slate-600">
+                    Formatting is unavailable. You can still edit the description as plain text.
+                  </p>
+                </div>
+                <p
+                  :for={error <- @form[:description].errors}
+                  class="mt-1.5 text-xs text-red-700"
+                  role="alert"
+                >
+                  {translate_error(error)}
+                </p>
+              </div>
+              <.attachment_picker
+                :if={is_nil(@item.id)}
+                upload={@uploads.attachments}
+                notice={@attachment_notice}
               />
+              <section
+                :if={@item.id && @has_item_attachments?}
+                class="mb-5 space-y-2.5"
+                aria-labelledby="saved-attachments-heading"
+              >
+                <h3
+                  id="saved-attachments-heading"
+                  class="flex items-center gap-1.5 text-sm font-semibold text-slate-700"
+                >
+                  <.icon name="hero-paper-clip" class="size-4 text-slate-500" /> Attachments
+                </h3>
+                <ul id="saved-item-attachments" phx-update="stream" class="space-y-2">
+                  <li :for={{id, attachment} <- @streams.item_attachments} id={id}>
+                    <a
+                      href={
+                        ~p"/workspaces/#{@current_scope.workspace.id}/board/items/#{@item.id}/attachments/#{attachment.id}"
+                      }
+                      class="group flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-200 hover:bg-blue-50/50 focus-visible:ring-2 focus-visible:ring-blue-500 motion-reduce:transition-none"
+                      download
+                    >
+                      <span class="grid size-8 shrink-0 place-items-center rounded-md bg-blue-50 text-blue-600">
+                        <.icon name="hero-document" class="size-4" />
+                      </span>
+                      <span class="min-w-0 flex-1 truncate" title={attachment.filename}>
+                        {attachment.filename}
+                      </span>
+                      <span class="inline-flex shrink-0 items-center gap-1.5 px-1 text-blue-700 group-hover:text-blue-800">
+                        <.icon name="hero-arrow-down-tray" class="size-4" />
+                        <span class="max-[360px]:sr-only">Download</span>
+                      </span>
+                    </a>
+                  </li>
+                </ul>
+              </section>
               <div class="form-section-label">
                 <.icon name="hero-adjustments-horizontal" class="size-4" />DETAILS
               </div>
@@ -874,13 +1163,17 @@ defmodule DevloomWeb.BoardLive do
                 />
               </div>
               <.input
-                field={@form[:assignee]}
+                field={@form[:assignee_membership_id]}
+                type="select"
                 label="Assignee"
                 class="form-input"
-                maxlength="100"
-                placeholder="Unassigned — enter a name"
+                prompt={if @item.assignee, do: "Select a member"}
+                options={@assignee_options}
+                aria-describedby={if @item.assignee, do: "legacy-assignee-hint"}
               />
-              <p class="field-hint">Use a name for now. Team accounts will connect here later.</p>
+              <p :if={@item.assignee} id="legacy-assignee-hint" class="field-hint">
+                Previously assigned to {@item.assignee}. Select a member or Unassigned to update it.
+              </p>
               <.input
                 field={@form[:labels]}
                 value={labels_value(@form)}

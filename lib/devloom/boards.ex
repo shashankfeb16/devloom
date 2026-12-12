@@ -9,7 +9,7 @@ defmodule Devloom.Boards do
   """
   import Ecto.Query
 
-  alias Devloom.Boards.{Board, Column, WorkItem}
+  alias Devloom.Boards.{Board, Column, WorkItem, WorkItemAttachment}
   alias Devloom.Repo
   alias Devloom.Accounts.Scope
   alias Devloom.Workspaces
@@ -323,8 +323,13 @@ defmodule Devloom.Boards do
 
   def get_work_item(%Board{id: board_id}, id) do
     case cast_item_id(id) do
-      {:ok, id} -> Repo.get_by(WorkItem, id: id, board_id: board_id)
-      _ -> nil
+      {:ok, id} ->
+        WorkItem
+        |> select_merge([item], %{description_formatting: item.description_formatting})
+        |> Repo.get_by(id: id, board_id: board_id)
+
+      _ ->
+        nil
     end
   end
 
@@ -332,25 +337,84 @@ defmodule Devloom.Boards do
     WorkItem.changeset(work_item, attrs)
   end
 
-  def create_work_item(%Scope{} = scope, attrs) do
+  def list_work_item_attachments(%Scope{} = scope, %WorkItem{id: item_id}) do
     case authorized_board(scope) do
-      {:ok, board} -> create_work_item(board, attrs)
-      _ -> {:error, :unauthorized}
+      {:ok, board} ->
+        Repo.all(
+          from attachment in WorkItemAttachment,
+            join: item in assoc(attachment, :work_item),
+            where: item.board_id == ^board.id and item.id == ^item_id,
+            order_by: attachment.id
+        )
+
+      _ ->
+        []
     end
   end
 
-  def create_work_item(%Board{} = board, attrs) do
+  def get_work_item_attachment(%Scope{} = scope, item_id, attachment_id) do
+    with {:ok, item_id} <- cast_item_id(item_id),
+         {:ok, attachment_id} <- cast_item_id(attachment_id),
+         {:ok, board} <- authorized_board(scope) do
+      Repo.one(
+        from attachment in WorkItemAttachment,
+          join: item in assoc(attachment, :work_item),
+          where: item.board_id == ^board.id and item.id == ^item_id,
+          where: attachment.id == ^attachment_id,
+          select: %{filename: attachment.filename, content: attachment.content}
+      )
+    else
+      _ -> nil
+    end
+  end
+
+  def create_work_item(scope_or_board, attrs, attachments \\ [])
+
+  def create_work_item(%Scope{} = scope, attrs, attachments) do
+    case authorized_board(scope) do
+      {:ok, board} ->
+        create_work_item(board, Map.drop(attrs, [:assignee, "assignee"]), attachments)
+
+      _ ->
+        {:error, :unauthorized}
+    end
+  end
+
+  def create_work_item(%Board{} = board, attrs, attachments) do
     mutate(board, fn ->
       changeset =
         %WorkItem{board_id: board.id, status: first_column_key!(board)}
         |> WorkItem.changeset(attrs)
         |> validate_item_column(board)
+        |> validate_item_assignee(board)
         |> validate_changeset!(:insert)
 
       status = Ecto.Changeset.get_field(changeset, :status)
 
-      changeset
-      |> Ecto.Changeset.put_change(:position, next_position(board, status))
+      item =
+        changeset
+        |> Ecto.Changeset.put_change(:position, next_position(board, status))
+        |> Repo.insert()
+        |> unwrap!()
+
+      insert_work_item_attachments!(item, attachments)
+      item
+    end)
+  end
+
+  defp insert_work_item_attachments!(item, attachments) do
+    if length(attachments) > WorkItemAttachment.max_entries(),
+      do: Repo.rollback(:invalid_attachments)
+
+    Enum.each(attachments, fn {filename, content} ->
+      if byte_size(content) > WorkItemAttachment.max_file_size(),
+        do: Repo.rollback(:invalid_attachments)
+
+      %WorkItemAttachment{
+        work_item_id: item.id,
+        filename: WorkItemAttachment.safe_filename(filename),
+        content: content
+      }
       |> Repo.insert()
       |> unwrap!()
     end)
@@ -358,7 +422,7 @@ defmodule Devloom.Boards do
 
   def update_work_item(%Scope{} = scope, work_item, attrs) do
     case authorized_board(scope) do
-      {:ok, board} -> update_work_item(board, work_item, attrs)
+      {:ok, board} -> update_work_item(board, work_item, Map.drop(attrs, [:assignee, "assignee"]))
       _ -> {:error, :unauthorized}
     end
   end
@@ -371,6 +435,7 @@ defmodule Devloom.Boards do
         current
         |> WorkItem.changeset(attrs)
         |> validate_item_column(board)
+        |> validate_item_assignee(board)
         |> validate_changeset!(:update)
 
       status = Ecto.Changeset.get_field(changeset, :status)
@@ -560,6 +625,39 @@ defmodule Devloom.Boards do
     Repo.rollback(%{changeset | action: action})
   end
 
+  defp validate_item_assignee(%Ecto.Changeset{valid?: false} = changeset, _board), do: changeset
+
+  defp validate_item_assignee(changeset, board) do
+    case Ecto.Changeset.fetch_change(changeset, :assignee_membership_id) do
+      :error ->
+        changeset
+
+      # The Unassigned option uses 0 so historical name-only assignments can be cleared.
+      {:ok, id} when id in [nil, 0] ->
+        changeset
+        |> Ecto.Changeset.put_change(:assignee_membership_id, nil)
+        |> Ecto.Changeset.put_change(:assignee, nil)
+
+      {:ok, id} ->
+        with {:ok, id} <- cast_item_id(id),
+             %Membership{} <-
+               Repo.one(
+                 from membership in Membership,
+                   where: membership.id == ^id and membership.workspace_id == ^board.workspace_id,
+                   lock: "FOR KEY SHARE"
+               ) do
+          Ecto.Changeset.put_change(changeset, :assignee, nil)
+        else
+          _ ->
+            Ecto.Changeset.add_error(
+              changeset,
+              :assignee_membership_id,
+              "select a current workspace member"
+            )
+        end
+    end
+  end
+
   defp cast_status!(board, status) do
     status = if is_atom(status) and not is_nil(status), do: Atom.to_string(status), else: status
 
@@ -701,7 +799,11 @@ defmodule Devloom.Boards do
       end
 
     if Map.get(filters, "assignee") == "unassigned" do
-      where(query, [item], is_nil(item.assignee) or item.assignee == "")
+      where(
+        query,
+        [item],
+        is_nil(item.assignee_membership_id) and (is_nil(item.assignee) or item.assignee == "")
+      )
     else
       query
     end
