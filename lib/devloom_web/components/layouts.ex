@@ -7,6 +7,7 @@ defmodule DevloomWeb.Layouts do
   attr :flash, :map, required: true
   attr :current_scope, :map, default: nil
   attr :active_view, :string, default: "board"
+  attr :active_meeting, :map, default: nil
   slot :inner_block, required: true
 
   def app(%{current_scope: nil} = assigns) do
@@ -28,12 +29,24 @@ defmodule DevloomWeb.Layouts do
     """
   end
 
+  def app(%{active_view: "docs"} = assigns) do
+    ~H"""
+    <a href="#main-content" class="skip-link">Skip to content</a>
+    {render_slot(@inner_block)}
+    <.flash_group flash={@flash} />
+    """
+  end
+
   def app(assigns) do
     assigns = assign(assigns, :workspace, assigns.current_scope.workspace)
 
     ~H"""
     <a href="#main-content" class="skip-link">Skip to content</a>
-    <div class={["workspace-shell", @active_view == "chat" && "workspace-shell-chat"]}>
+    <div class={[
+      "workspace-shell",
+      @active_view == "chat" && "workspace-shell-chat",
+      @active_view == "whiteboard" && "workspace-shell-whiteboard"
+    ]}>
       <header class="workspace-topbar">
         <div class="workspace-brand-group">
           <.link navigate={~p"/workspaces"} class="brand" aria-label="Devloom home">
@@ -102,11 +115,45 @@ defmodule DevloomWeb.Layouts do
         </.link>
         <.link
           :if={@workspace}
+          id="mobile-nav-whiteboard"
+          navigate={~p"/workspaces/#{@workspace.id}/whiteboard"}
+          class={@active_view == "whiteboard" && "active"}
+        >
+          <.icon name="hero-pencil-square" class="size-4" />Whiteboard
+        </.link>
+        <.link
+          :if={@workspace}
+          id="mobile-nav-docs"
+          navigate={~p"/workspaces/#{@workspace.id}/docs"}
+          class={@active_view == "docs" && "active"}
+          aria-current={@active_view == "docs" && "page"}
+        >
+          <.icon name="hero-book-open" class="size-4" />Documentation
+        </.link>
+        <.link
+          :if={@workspace}
           id="mobile-nav-chat"
           navigate={~p"/workspaces/#{@workspace.id}/chat"}
           class={@active_view == "chat" && "active"}
         >
           <.icon name="hero-chat-bubble-left-right" class="size-4" />Chat
+        </.link>
+        <.link
+          :if={@workspace}
+          id="mobile-nav-meetings"
+          navigate={~p"/workspaces/#{@workspace.id}/meetings"}
+          class={@active_view == "meetings" && "active"}
+        >
+          <.icon name="hero-video-camera" class="size-4" />Meetings
+        </.link>
+        <.link
+          :if={@workspace}
+          id="mobile-nav-recordings"
+          navigate={~p"/workspaces/#{@workspace.id}/recordings"}
+          class={@active_view == "recordings" && "active"}
+          aria-current={@active_view == "recordings" && "page"}
+        >
+          <.icon name="hero-film" class="size-4" />Recordings
         </.link>
         <.link
           :if={@workspace}
@@ -173,6 +220,17 @@ defmodule DevloomWeb.Layouts do
           </.link>
           <.link
             :if={@workspace}
+            id="nav-whiteboard"
+            navigate={~p"/workspaces/#{@workspace.id}/whiteboard"}
+            class={["nav-item", "workspace-chat-link", @active_view == "whiteboard" && "active"]}
+            aria-current={@active_view == "whiteboard" && "page"}
+            aria-label="Whiteboard"
+            title="Whiteboard"
+          >
+            <.icon name="hero-pencil-square" class="size-[18px]" /><span>Whiteboard</span>
+          </.link>
+          <.link
+            :if={@workspace}
             id="nav-chat"
             navigate={~p"/workspaces/#{@workspace.id}/chat"}
             class={["nav-item", "workspace-chat-link", @active_view == "chat" && "active"]}
@@ -181,6 +239,28 @@ defmodule DevloomWeb.Layouts do
             title="Chat"
           >
             <.icon name="hero-chat-bubble-left-right" class="size-[18px]" /><span>Chat</span>
+          </.link>
+          <.link
+            :if={@workspace}
+            id="nav-meetings"
+            navigate={~p"/workspaces/#{@workspace.id}/meetings"}
+            class={["nav-item", "workspace-chat-link", @active_view == "meetings" && "active"]}
+            aria-current={@active_view == "meetings" && "page"}
+            aria-label="Meetings"
+            title="Meetings"
+          >
+            <.icon name="hero-video-camera" class="size-[18px]" /><span>Meetings</span>
+          </.link>
+          <.link
+            :if={@workspace}
+            id="nav-recordings"
+            navigate={~p"/workspaces/#{@workspace.id}/recordings"}
+            class={["nav-item", "workspace-chat-link", @active_view == "recordings" && "active"]}
+            aria-current={@active_view == "recordings" && "page"}
+            aria-label="Recordings"
+            title="Recordings"
+          >
+            <.icon name="hero-film" class="size-[18px]" /><span>Recordings</span>
           </.link>
           <.link
             :if={@workspace}
@@ -193,13 +273,17 @@ defmodule DevloomWeb.Layouts do
           >
             <.icon name="hero-user-group" class="size-[18px]" /><span>Members &amp; invites</span>
           </.link>
-          <div class="sidebar-rule"></div>
-          <div class="planned-nav-item" aria-disabled="true" title="Documentation — coming soon">
-            <.icon name="hero-book-open" class="size-[18px]" /><span>Documentation</span><small>Soon</small>
-          </div>
-          <div class="planned-nav-item" aria-disabled="true" title="Meetings — coming soon">
-            <.icon name="hero-video-camera" class="size-[18px]" /><span>Meetings</span><small>Soon</small>
-          </div>
+          <.link
+            :if={@workspace}
+            id="nav-docs"
+            navigate={~p"/workspaces/#{@workspace.id}/docs"}
+            class={["nav-item", "workspace-chat-link", @active_view == "docs" && "active"]}
+            aria-current={@active_view == "docs" && "page"}
+            aria-label="Documentation"
+            title="Documentation"
+          >
+            <.icon name="hero-book-open" class="size-[18px]" /><span>Documentation</span>
+          </.link>
         </nav>
         <div class="sidebar-bottom">
           <div class="workspace-note">
@@ -226,8 +310,24 @@ defmodule DevloomWeb.Layouts do
       </aside>
       <main
         id="main-content"
-        class={["workspace-content", @active_view == "chat" && "workspace-content-chat"]}
+        class={[
+          "workspace-content",
+          @active_view == "chat" && "workspace-content-chat",
+          @active_view == "whiteboard" && "workspace-content-whiteboard"
+        ]}
       >
+        <div
+          :if={@workspace && @active_meeting && @active_view != "meetings"}
+          id="workspace-meeting-banner"
+          phx-hook="MeetingBanner"
+          data-meeting-id={@active_meeting.id}
+          class="meeting-banner"
+        >
+          <span><.icon name="hero-video-camera" class="size-4" /> Meeting in progress</span>
+          <.link navigate={~p"/workspaces/#{@workspace.id}/meetings"} class="button button-primary">
+            Join meeting
+          </.link>
+        </div>
         {render_slot(@inner_block)}
       </main>
     </div>
@@ -236,7 +336,11 @@ defmodule DevloomWeb.Layouts do
   end
 
   defp view_title("chat"), do: "Chat"
+  defp view_title("whiteboard"), do: "Whiteboard"
+  defp view_title("docs"), do: "Documentation"
   defp view_title("members"), do: "Members"
+  defp view_title("meetings"), do: "Meetings"
+  defp view_title("recordings"), do: "Recordings"
   defp view_title("workspaces"), do: "Your workspaces"
   defp view_title("list"), do: "Work items"
   defp view_title(_), do: "Team board"

@@ -147,7 +147,12 @@ defmodule DevloomWeb.WorkspaceMembersLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope} active_view="members">
+    <Layouts.app
+      flash={@flash}
+      current_scope={@current_scope}
+      active_meeting={@active_meeting}
+      active_view="members"
+    >
       <section
         id="workspace-members-page"
         class="workspace-members-page"
@@ -196,12 +201,13 @@ defmodule DevloomWeb.WorkspaceMembersLive do
                                                                               do: "Online",
                                                                               else: "Offline"}</span>
                   </div>
-                  <span class={["workspace-role", member.role == :owner && "is-owner"]}>{if member.role ==
-                                                                                              :owner,
-                                                                                            do:
-                                                                                              "Owner",
-                                                                                            else:
-                                                                                              "Member"}</span>
+                  <span class={[
+                    "workspace-role",
+                    member.role == :owner && "is-owner",
+                    member.role == :admin && "is-admin"
+                  ]}>
+                    {String.capitalize(to_string(member.role))}
+                  </span>
                   <.link
                     :if={member.user_id != @current_scope.user.id}
                     id={"message-member-#{member.user_id}"}

@@ -25,6 +25,43 @@ config :devloom, DevloomWeb.Endpoint,
 
 config :devloom, :ckeditor_license_key, System.get_env("CKEDITOR_LICENSE_KEY", "GPL")
 
+if config_env() != :test do
+  config :devloom, Devloom.Meetings.LiveKit,
+    url: System.get_env("LIVEKIT_URL"),
+    api_url: System.get_env("LIVEKIT_API_URL"),
+    api_key: System.get_env("LIVEKIT_API_KEY"),
+    api_secret: System.get_env("LIVEKIT_API_SECRET")
+
+  config :devloom, Devloom.Meetings.RecordingStorage,
+    bucket: System.get_env("RECORDINGS_S3_BUCKET"),
+    region: System.get_env("RECORDINGS_S3_REGION"),
+    access_key_id: System.get_env("RECORDINGS_S3_ACCESS_KEY_ID"),
+    secret_access_key: System.get_env("RECORDINGS_S3_SECRET_ACCESS_KEY"),
+    endpoint: System.get_env("RECORDINGS_S3_ENDPOINT")
+
+  config :devloom, Devloom.Meetings.Transcripts,
+    url: System.get_env("TRANSCRIPTION_URL"),
+    secret: System.get_env("TRANSCRIPTION_SECRET")
+
+  config :devloom, Devloom.Meetings.OpenRouter,
+    api_key: System.get_env("OPENROUTER_API_KEY"),
+    summary_model: System.get_env("OPENROUTER_SUMMARY_MODEL")
+end
+
+# The metrics listener is separate from the public Phoenix endpoint. The local
+# observability Compose overlay enables it without publishing its port.
+config :devloom, :observability,
+  enabled: config_env() != :test and System.get_env("OBSERVABILITY_ENABLED") in ~w(true 1),
+  port: String.to_integer(System.get_env("METRICS_PORT", "9568"))
+
+if System.get_env("LOG_FORMAT") == "json" do
+  config :logger, :default_formatter,
+    format: {Devloom.Observability.LogFormatter, :format},
+    metadata: [:request_id, :method, :route, :status, :duration_ms],
+    colors: [enabled: false],
+    utc_log: true
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :devloom, DevloomWeb.Endpoint,

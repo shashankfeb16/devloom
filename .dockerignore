@@ -13,3 +13,13 @@ priv/static/assets
 priv/static/cache_manifest.json
 *.zip
 .DS_Store
+infra
+docs
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.pem
+*.key
+.jenkins-deploy
+Jenkinsfile

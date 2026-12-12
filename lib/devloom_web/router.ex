@@ -41,19 +41,26 @@ defmodule DevloomWeb.Router do
         WorkItemAttachmentController,
         :show
 
-    live_session :authenticated,
-      on_mount: [{DevloomWeb.UserAuth, :ensure_authenticated}] do
-      live "/workspaces", WorkspaceLive
-    end
+    get "/workspaces/:workspace_id/recordings/:id/video", RecordingController, :show
+    get "/workspaces/:workspace_id/doc-images/:id", DocumentationImageController, :show
 
-    live_session :workspace,
+    live_session :authenticated,
       on_mount: [
         {DevloomWeb.UserAuth, :ensure_authenticated},
         {DevloomWeb.WorkspaceAuth, :ensure_member}
       ] do
+      live "/workspaces", WorkspaceLive
       live "/workspaces/:workspace_id/board", BoardLive
+      live "/workspaces/:workspace_id/whiteboard", WhiteboardLive
+      live "/workspaces/:workspace_id/docs", DocumentationLive, :index
+      live "/workspaces/:workspace_id/docs/templates", DocumentationLive, :templates
+      live "/workspaces/:workspace_id/docs/new", DocumentationLive, :new
+      live "/workspaces/:workspace_id/docs/:page_id", DocumentationLive, :show
       live "/workspaces/:workspace_id/chat", ChatLive, :team
       live "/workspaces/:workspace_id/chat/direct/:member_id", ChatLive, :direct
+      live "/workspaces/:workspace_id/meetings", MeetingLive
+      live "/workspaces/:workspace_id/recordings", RecordingsLive, :index
+      live "/workspaces/:workspace_id/recordings/:recording_id", RecordingsLive, :show
       live "/workspaces/:workspace_id/members", WorkspaceMembersLive
     end
   end

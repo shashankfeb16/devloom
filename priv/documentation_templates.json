@@ -1,0 +1,211 @@
+[
+  {
+    "key": "project-plan",
+    "name": "Project plan",
+    "category": "Popular",
+    "icon": "hero-clipboard-document-check",
+    "color": "gold",
+    "type": "page",
+    "kind": "page",
+    "featured": true,
+    "body": "## Project objective\nWhat outcome are we working toward?\n## Success measures\nHow will we know the project succeeded?\n## Milestones\n- Kickoff\n- First deliverable\n- Launch\n## Risks and owners\nRecord each risk and the teammate responsible."
+  },
+  {
+    "key": "meeting-notes",
+    "name": "Meeting notes",
+    "category": "Meetings",
+    "icon": "hero-user-group",
+    "color": "teal",
+    "type": "page",
+    "kind": "page",
+    "featured": true,
+    "body": "## Agenda\n- Add a discussion topic\n## Notes\nCapture key points from the conversation.\n## Action items\n- Assign an owner and due date"
+  },
+  {
+    "key": "end-of-week-status-report",
+    "name": "End of week status report",
+    "category": "Project Planning",
+    "icon": "hero-document-text",
+    "color": "blue",
+    "type": "page",
+    "kind": "page",
+    "featured": true,
+    "body": "## This week\nSummarize progress against the plan.\n## Highlights\n- Share a milestone\n## Next week\n- List the next priority\n## Blockers\nWhere do you need help?"
+  },
+  {
+    "key": "1-on-1-meeting",
+    "name": "1-on-1 Meeting",
+    "category": "Meetings",
+    "icon": "hero-calendar-days",
+    "color": "purple",
+    "type": "page",
+    "kind": "page",
+    "featured": true,
+    "body": "## Check-in\nHow has the week felt?\n## Discussion topics\n- What would you like to cover?\n## Follow-up\n- Agree on a next step"
+  },
+  {
+    "key": "4-ls-retrospective",
+    "name": "4 Ls Retrospective",
+    "category": "Meetings",
+    "icon": "hero-squares-2x2",
+    "color": "teal",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Liked\nWhat went well?\n## Learned\nWhat surprised us?\n## Lacked\nWhat was missing?\n## Longed for\nWhat should we try next time?"
+  },
+  {
+    "key": "5-whys-analysis",
+    "name": "5 Whys Analysis",
+    "category": "Strategy",
+    "icon": "hero-question-mark-circle",
+    "color": "teal",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Problem statement\nDescribe the observable problem.\n## Why did it happen?\n- Why 1\n- Why 2\n- Why 3\n- Why 4\n- Why 5\n## Corrective action\nChoose a change and an owner."
+  },
+  {
+    "key": "90-day-plan",
+    "name": "90-day plan",
+    "category": "Teamwork",
+    "icon": "hero-check-badge",
+    "color": "green",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## First 30 days\nLearn the team and its priorities.\n## Days 31–60\nChoose a project and agree on milestones.\n## Days 61–90\nReview outcomes and next steps."
+  },
+  {
+    "key": "all-hands-meeting",
+    "name": "All hands meeting",
+    "category": "Meetings",
+    "icon": "hero-users",
+    "color": "purple",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Team updates\nShare news from across the organization.\n## Spotlight\nRecognize a contribution.\n## Questions\n- Capture a question and its follow-up"
+  },
+  {
+    "key": "annual-plan-one-pager",
+    "name": "Annual plan one-pager",
+    "category": "Strategy",
+    "icon": "hero-sparkles",
+    "color": "blue",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Annual objective\nDescribe the change we want to make.\n## Key results\n- Define a measurable result\n## Resources\nIdentify the support required."
+  },
+  {
+    "key": "architecture-decision",
+    "name": "Architecture decision",
+    "category": "Documentation",
+    "icon": "hero-cube",
+    "color": "orange",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Context\nDescribe the constraints.\n## Decision\nExplain the chosen design.\n## Alternatives\n- Record a trade-off\n## Consequences\nWhat changes as a result?"
+  },
+  {
+    "key": "brainstorming",
+    "name": "Brainstorming",
+    "category": "Design",
+    "icon": "hero-light-bulb",
+    "color": "pink",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Challenge\nFrame the question.\n## Ideas\n- Add an idea\n## Next experiment\nChoose one idea to test."
+  },
+  {
+    "key": "customer-handoff",
+    "name": "Customer handoff",
+    "category": "Customer Support",
+    "icon": "hero-lifebuoy",
+    "color": "green",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Customer context\nSummarize the customer’s needs.\n## Open questions\n- Record an outstanding question\n## Next contact\nAgree on an owner and date."
+  },
+  {
+    "key": "budget-proposal",
+    "name": "Budget proposal",
+    "category": "Finance",
+    "icon": "hero-banknotes",
+    "color": "gold",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Request\nDescribe the investment.\n## Cost breakdown\n- List the cost and estimate\n## Expected impact\nExplain how you will measure value."
+  },
+  {
+    "key": "how-to-guide",
+    "name": "How-to guide",
+    "category": "Documentation",
+    "icon": "hero-book-open",
+    "color": "blue",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Purpose\nWhat will the reader accomplish?\n## Before you start\n- List prerequisites\n## Procedure\n- Describe the first step\n## Verify\nHow can readers check their result?"
+  },
+  {
+    "key": "design-review",
+    "name": "Design review",
+    "category": "Design",
+    "icon": "hero-pencil-square",
+    "color": "purple",
+    "type": "page",
+    "kind": "page",
+    "featured": false,
+    "body": "## Problem\nDescribe the user need.\n## Proposal\nOutline the design.\n## Feedback\n- Record questions for the review"
+  },
+  {
+    "key": "action-items",
+    "name": "Action items",
+    "category": "Teamwork",
+    "icon": "hero-check-circle",
+    "color": "green",
+    "type": "block",
+    "kind": "page",
+    "featured": false,
+    "body": "## Action items\n- Task, owner and due date"
+  },
+  {
+    "key": "decision-record",
+    "name": "Decision record",
+    "category": "Documentation",
+    "icon": "hero-document-check",
+    "color": "blue",
+    "type": "block",
+    "kind": "page",
+    "featured": false,
+    "body": "## Decision\nRecord the choice and rationale."
+  },
+  {
+    "key": "agenda",
+    "name": "Agenda",
+    "category": "Meetings",
+    "icon": "hero-queue-list",
+    "color": "teal",
+    "type": "block",
+    "kind": "page",
+    "featured": false,
+    "body": "## Agenda\n- Topic and presenter"
+  },
+  {
+    "key": "success-criteria",
+    "name": "Success criteria",
+    "category": "Project Planning",
+    "icon": "hero-flag",
+    "color": "gold",
+    "type": "block",
+    "kind": "page",
+    "featured": false,
+    "body": "## Success criteria\n- Define a measurable outcome"
+  }
+]
