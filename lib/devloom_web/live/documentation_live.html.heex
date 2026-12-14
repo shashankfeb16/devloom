@@ -163,8 +163,13 @@
             <span class="dl-published-label">Published · Revision {@page.revision}</span>
             <button type="button" class="button" id="edit-doc" phx-click="edit"><.icon name="hero-pencil-square" />
             Edit</button>
-            <button type="button" class="button" data-reader-copy aria-label="Copy page link"><.icon name="hero-link" />
-            Share</button>
+            <button
+              type="button"
+              class="button"
+              id="share-doc"
+              data-open-doc-share
+              aria-haspopup="dialog"
+            ><.icon name="hero-link" /> Share</button>
             <details
               id="published-page-actions"
               class="dl-toolbar-menu dl-actions-menu"
@@ -186,7 +191,6 @@
                 >Delete</button>
               </div>
             </details>
-            <span class="sr-only" role="status" data-reader-copy-status></span>
           </div>
         </header>
         <article
@@ -270,7 +274,8 @@
                 <div class="dl-share-actions">
                   <button
                     type="button"
-                    data-share
+                    data-open-doc-share
+                    aria-haspopup="dialog"
                     disabled={!@page.id}
                     title={if @page.id, do: "Share page", else: "Publish to share"}
                   >
@@ -855,6 +860,9 @@
               />
               <p data-body-image-status role="status" class="empty:hidden text-sm text-slate-600">
               </p>
+              <p :for={error <- @form[:body].errors} role="alert" class="text-sm text-red-700">
+                {translate_error(error)}
+              </p>
               <div
                 id="doc-mention-matches"
                 phx-update="ignore"
@@ -1056,6 +1064,118 @@
             </div>
           </div>
         </.form>
+        <dialog
+          :if={@page && @page.id}
+          id="doc-share-dialog"
+          class="dl-share-dialog"
+          aria-labelledby="doc-share-title"
+          phx-mounted={JS.ignore_attributes("open")}
+        >
+          <header class="dl-share-header">
+            <div>
+              <h2 id="doc-share-title">Share page</h2>
+              <p>{@page.title}</p>
+            </div>
+            <form method="dialog">
+              <button type="submit" class="button" aria-label="Close sharing"><.icon
+                name="hero-x-mark"
+                class="size-5"
+              /></button>
+            </form>
+          </header>
+          <form id="doc-share-member" phx-submit="share_with_member">
+            <label for="doc-share-recipient">Send to a teammate</label>
+            <div class="dl-share-row">
+              <input
+                id="doc-share-recipient"
+                name="member"
+                type="email"
+                required
+                list="doc-share-members"
+                placeholder="Search by name or email"
+                autocomplete="off"
+              />
+              <button type="submit" class="button button-primary" phx-disable-with="Sending…">Send in Devloom</button>
+            </div>
+            <datalist id="doc-share-members">
+              <option
+                :for={member <- @members}
+                :if={member.user.id != @current_scope.user.id}
+                value={member.user.email}
+              >
+                {member.user.name}
+              </option>
+            </datalist>
+          </form>
+          <section class="dl-share-access" aria-labelledby="doc-access-title">
+            <h3 id="doc-access-title">Access</h3>
+            <div class="dl-share-row dl-share-permission">
+              <.icon name="hero-lock-closed" class="size-5" />
+              <p>
+                <strong>Workspace members</strong><br /><small>Members can view and edit the page.</small>
+              </p>
+              <.link navigate={~p"/workspaces/#{@workspace.id}/members"}>Manage members</.link>
+            </div>
+            <div class="dl-share-row dl-share-permission">
+              <.icon name="hero-globe-alt" class="size-5" />
+              <p>
+                <strong>Public link</strong><br /><small>{if @page.public_token,
+                  do: "Anyone with the public link can view.",
+                  else: "Off"}</small>
+              </p>
+              <button
+                :if={@current_scope.membership.role in [:owner, :admin]}
+                type="button"
+                id="toggle-public-doc-link"
+                class="button"
+                phx-click="public_link"
+                phx-value-enabled={to_string(is_nil(@page.public_token))}
+                data-confirm={
+                  if @page.public_token,
+                    do: "Revoke the public link?",
+                    else:
+                      "Allow anyone with the public link to view this page and its attachments?"
+                }
+              >
+                {if @page.public_token, do: "Revoke", else: "Enable"}
+              </button>
+            </div>
+            <div :if={@page.public_token} class="dl-share-row">
+              <input
+                id="doc-public-url"
+                readonly
+                aria-label="Public page URL"
+                value={url(~p"/shared/docs/#{@page.public_token}")}
+              />
+              <button type="button" class="button" data-copy-doc-url="doc-public-url">Copy public link</button>
+            </div>
+          </section>
+          <footer>
+            <label for="doc-workspace-url">Workspace link</label>
+            <input
+              id="doc-workspace-url"
+              readonly
+              value={url(~p"/workspaces/#{@workspace.id}/docs/#{@page.id}")}
+            />
+            <div class="dl-share-row">
+              <button
+                type="button"
+                class="button button-primary"
+                data-copy-doc-url="doc-workspace-url"
+              ><.icon name="hero-link" /> Copy link</button>
+              <a
+                href="https://app.slack.com/client"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="button dl-outline"
+                data-copy-doc-url="doc-workspace-url"
+                data-doc-slack
+              >Open Slack &amp; copy link</a>
+            </div>
+            <p role="status" class="dl-share-status" data-doc-clipboard-status></p>
+            <p role="status" class="dl-share-status">{@share_feedback}</p>
+          </footer>
+        </dialog>
       </main>
     </div>
   </div>

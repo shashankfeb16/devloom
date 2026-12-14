@@ -37,6 +37,57 @@ defmodule Devloom.Documentation do
       where: p.workspace_id == ^scope.workspace.id and m.user_id == ^scope.user.id
   end
 
+  def set_public_link(scope, %Page{} = page, enabled?) do
+    token = if enabled?, do: Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+    query =
+      from [p, m] in pages(scope),
+        where: p.id == ^page.id and m.role in [:owner, :admin]
+
+    query =
+      if enabled? do
+        from p in query, where: is_nil(p.public_token)
+      else
+        from p in query, where: p.public_token == ^(page.public_token || "")
+      end
+
+    case Repo.update_all(query, set: [public_token: token]) do
+      {1, _} ->
+        Phoenix.PubSub.broadcast(Devloom.PubSub, topic(scope), :documentation_updated)
+        {:ok, token}
+
+      {0, _} ->
+        {:error, :unavailable}
+    end
+  end
+
+  def get_public_page(token), do: Repo.get_by(Page, public_token: token)
+
+  def list_public_images(token) do
+    Repo.all(
+      from p in Page,
+        join: i in "documentation_images",
+        on: i.page_id == p.id,
+        where: p.public_token == ^token,
+        order_by: i.id,
+        select: %{id: i.id, name: i.name, header: i.header, inline_key: i.inline_key}
+    )
+  end
+
+  def get_public_image(token, id) do
+    with {:ok, id} when id > 0 and id <= 9_223_372_036_854_775_807 <- Ecto.Type.cast(:id, id) do
+      Repo.one(
+        from p in Page,
+          join: i in "documentation_images",
+          on: i.page_id == p.id,
+          where: p.public_token == ^token and i.id == ^id,
+          select: {i.mime, i.bytes}
+      )
+    else
+      _ -> nil
+    end
+  end
+
   def list_images(scope, page_id) do
     Repo.all(
       from p in pages(scope),

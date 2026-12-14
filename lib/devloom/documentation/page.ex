@@ -15,6 +15,7 @@ defmodule Devloom.Documentation.Page do
     field :page_width, :string, default: "narrow"
     field :cover_preset, :string
     field :revision, :integer, default: 1
+    field :public_token, :string, redact: true
     timestamps(type: :utc_datetime)
   end
 

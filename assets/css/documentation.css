@@ -735,6 +735,7 @@
 .dl-code-copy[data-copied] {color:#18734a;background:#e3f4ea}
 .dl-code-copy [class^="hero-"] {width:16px;height:16px}
 .dl-doc-divider {margin:1.8em 0;border:0;border-top:1px solid #d5deea}
+.dl-heading-anchor {scroll-margin-top:12rem}
 :is(.ProseMirror,.dl-written-body) a:not(.dl-contents a) {color:var(--blue);text-decoration:underline;text-underline-offset:.15em}
 .dl-inline-image {margin:1em 0;min-height:2em}
 .dl-inline-image img {display:block;max-width:100%;width:auto;height:auto;margin:0 auto;border-radius:7px}
@@ -908,6 +909,35 @@
 .dl-share-actions button + button {border-inline-start:1px solid var(--line);border-start-start-radius:0;border-end-start-radius:0}
 .dl-share-actions button:disabled {color:#697588;cursor:default}
 .dl-share-actions button:enabled:hover,.dl-action-close:hover {background:#edf2f9}
+
+.dl-share-dialog {
+  width:min(560px, calc(100vw - 24px));
+  max-height:calc(100dvh - 24px);
+  margin:auto;
+  overflow:auto;
+  padding:0;
+  border:1px solid var(--line, #d9e2ef);
+  border-top:4px solid var(--blue, #2563eb);
+  border-radius:16px;
+  color:#23334b;
+  background:#fff;
+  box-shadow:0 20px 70px #10234440;
+}
+.dl-share-dialog::backdrop {background:#15264280}
+.dl-share-dialog header,.dl-share-dialog footer,.dl-share-dialog>form,.dl-share-access {padding:16px 22px}
+.dl-share-header {display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.dl-share-header h2 {font-size:1.45rem;font-weight:700}
+.dl-share-header p {color:#53627a;overflow-wrap:anywhere}
+.dl-share-dialog label,.dl-share-access h3 {display:block;font-size:.9rem;font-weight:650;margin-bottom:6px}
+.dl-share-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dl-share-dialog input {min-width:0;flex:1 1 200px;width:100%;padding:9px 11px;border:1px solid #aab8cd;border-radius:8px;font-size:.9rem}
+.dl-share-permission {padding:10px 0;flex-wrap:nowrap}
+.dl-share-permission p {flex:1}
+.dl-share-permission a {color:#175cc2;text-decoration:underline;font-size:.85rem}
+.dl-share-dialog footer {background:#f3f7ff;border-top:1px solid #e1e9f5}
+.dl-share-dialog footer .dl-share-row {margin-top:10px}
+.dl-share-status {margin-top:8px;font-size:.85rem}
+.dl-share-status:empty {display:none}
 .dl-toolbar-menu {position:relative}
 .dl-toolbar-menu summary {display:grid;place-items:center;min-width:30px;min-height:34px;border-radius:5px;cursor:pointer;list-style:none}
 .dl-toolbar-menu summary::-webkit-details-marker {display:none}

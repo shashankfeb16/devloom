@@ -9,6 +9,10 @@ export function publicImageURL(value) {
   return documentURL(value, ["https:"])
 }
 
+export function documentationLink(value) {
+  return /^#[\p{L}\p{N}_-]{1,200}$/u.test(value || "") ? value : documentURL(value)
+}
+
 export function documentURL(value, protocols = ["http:", "https:"]) {
   if (!value || value.length > 2048) return null
   try {
@@ -79,6 +83,24 @@ export function normalizeDocumentationHTML(html, prepareImage, knownImage, missi
   const template = document.createElement("template")
   template.innerHTML = html
   const root = template.content
+  root.querySelectorAll("script, style, template, iframe, button, [hidden], [aria-hidden=true]").forEach(node => node.remove())
+
+  const headings = Array.from(root.querySelectorAll("h1,h2,h3,h4,h5,h6"))
+  const headingLinks = new Map(headings.filter(node => node.id).map(node => [
+    node.id, node.textContent.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "")
+  ]))
+  for (const anchor of root.querySelectorAll('a[href^="#"]')) {
+    const fragment = anchor.getAttribute("href").slice(1)
+    if (headingLinks.has(fragment)) anchor.setAttribute("href", "#" + headingLinks.get(fragment))
+  }
+  if (headings.some(heading => heading.tagName === "H1")) {
+    for (const heading of headings) {
+      const level = Math.min(Number(heading.tagName[1]) + 1, 6)
+      const shifted = document.createElement("h" + level)
+      shifted.append(...heading.childNodes)
+      heading.replaceWith(shifted)
+    }
+  }
 
   const flattenList = (list, depth = 0) => {
     const rows = document.createDocumentFragment()
@@ -152,7 +174,7 @@ export function normalizeDocumentationHTML(html, prepareImage, knownImage, missi
   }
 
   for (const paragraph of root.querySelectorAll("p")) {
-    const separators = paragraph.querySelectorAll("br,figure[data-doc-inline-key],figure[data-doc-remote-src]")
+    const separators = paragraph.querySelectorAll(imageFigures)
     if (!separators.length) continue
     const range = document.createRange()
     const blocks = document.createDocumentFragment()
@@ -173,6 +195,20 @@ export function normalizeDocumentationHTML(html, prepareImage, knownImage, missi
     range.setEnd(paragraph, paragraph.childNodes.length)
     appendText()
     if (blocks.childElementCount) paragraph.replaceWith(blocks)
+  }
+
+  for (const svg of root.querySelectorAll("svg")) {
+    if (!svg.matches("[role=img], [aria-label], .recharts-surface") && !svg.querySelector("title")) continue
+    const alt = svg.getAttribute("aria-label") || svg.querySelector("title")?.textContent || "Chart"
+    const file = new File([new XMLSerializer().serializeToString(svg)], "chart.svg", {type: "image/svg+xml"})
+    const key = prepareImage(file, alt)
+    if (key) {
+      const figure = document.createElement("figure")
+      figure.dataset.docInlineKey = key
+      svg.replaceWith(figure)
+    } else {
+      svg.replaceWith(alt)
+    }
   }
 
   return template.innerHTML

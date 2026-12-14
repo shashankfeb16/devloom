@@ -22,6 +22,8 @@ defmodule DevloomWeb.Router do
 
     get "/", HomeController, :index
     get "/chat", HomeController, :index
+    get "/shared/docs/:token", PublicDocumentationController, :show
+    get "/shared/docs/:token/images/:id", DocumentationImageController, :public_image
     get "/users/register", RegistrationController, :new
     post "/users/register", RegistrationController, :create
     get "/users/log_in", SessionController, :new

@@ -3,17 +3,6 @@ export function initializeCodeCopy() {
     if (event.target.closest("[data-copy-code]")) event.preventDefault()
   })
   document.addEventListener("click", async event => {
-    const share = event.target.closest("[data-reader-copy]")
-    if (share) {
-      try {
-        await navigator.clipboard.writeText(location.href)
-        document.querySelector("[data-reader-copy-status]").textContent = "Page link copied"
-        share.title = "Page link copied"
-      } catch {
-        window.prompt("Copy page link", location.href)
-      }
-      return
-    }
     const button = event.target.closest("[data-copy-code]")
     if (!button) return
     const code = button.closest(".dl-numbered-code")?.querySelector(".dl-code-block code")

@@ -387,6 +387,130 @@ defmodule DevloomWeb.DocumentationLiveTest do
     assert Documentation.get_page(scope, page.id).body == "Another change"
   end
 
+  test "published pages link plain web URLs and preserve code examples", %{
+    conn: conn,
+    scope: scope
+  } do
+    body = """
+    Open http://localhost:4000/workspaces/1/docs/7.
+    Read (https://example.org/Topic_(guide)?a=1&b=2).
+    [Guide](https://example.org/guide)
+    <code>https://example.org/code</code>
+    https://name:secret@example.org/private
+    """
+
+    {:ok, page} = Documentation.save(scope, %Page{}, %{title: "Links", body: body})
+    {:ok, view, _} = live(conn, "/workspaces/#{scope.workspace.id}/docs/#{page.id}")
+
+    for href <- [
+          "http://localhost:4000/workspaces/1/docs/7",
+          "https://example.org/Topic_(guide)?a=1&b=2",
+          "https://example.org/guide"
+        ] do
+      assert has_element?(
+               view,
+               ~s(#doc-reader a[href="#{href}"][target="_blank"][rel="noopener noreferrer"])
+             )
+    end
+
+    assert has_element?(view, "#doc-reader code", "https://example.org/code")
+    refute has_element?(view, "#doc-reader code a")
+    refute has_element?(view, ~s(#doc-reader a[href*="secret"]))
+  end
+
+  test "pasted metadata and internal contents links survive publication", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, view, _} = live(conn, "/workspaces/#{scope.workspace.id}/docs/new")
+
+    body = """
+    # React.js Developer Documentation
+    **Version:** 1.0.0<br>__Author:__ Development Team<br>**Status:** Published ✅
+    ---
+    ## Table of Contents
+    1. [Introduction](#introduction)
+    1. [Key Features](#key-features)
+    ## Introduction
+    Learn how the app fits together.
+    ## Key Features
+    Explore the editor. 📅
+    """
+
+    editor = form(view, "#doc-editor", page: %{title: "React.js Developer Documentation"})
+    render_change(editor, %{"page" => %{"body" => body}})
+    assert has_element?(view, ".dl-draft-preview p", "Published ✅")
+    assert has_element?(view, ".dl-draft-preview p", "Explore the editor. 📅")
+    render_submit(editor, %{"page" => %{"body" => body}})
+
+    assert has_element?(view, "#doc-reader h2", "React.js Developer Documentation")
+    assert has_element?(view, "#doc-reader p strong", "Version:")
+    assert has_element?(view, "#doc-reader p strong", "Author:")
+    assert has_element?(view, "#doc-reader p br")
+    assert has_element?(view, "#doc-reader p", "Published ✅")
+    assert has_element?(view, "#doc-reader p", "Explore the editor. 📅")
+    assert has_element?(view, "#doc-reader hr")
+
+    assert has_element?(
+             view,
+             "#doc-reader ol li:nth-child(2) a[href='#doc-section-key-features']:not([target])"
+           )
+
+    assert has_element?(view, "#doc-reader h3 #doc-section-key-features")
+  end
+
+  test "public sharing opens only the chosen page and its link can be revoked", %{
+    conn: conn,
+    scope: scope
+  } do
+    {:ok, page} =
+      Documentation.save(scope, %Page{}, %{title: "Shareable guide", body: "Public text"})
+
+    workspace_path = "/workspaces/#{scope.workspace.id}/docs/#{page.id}"
+    {:ok, view, _} = live(conn, workspace_path)
+    assert has_element?(view, "#share-doc[aria-haspopup=dialog]")
+    assert has_element?(view, "#doc-share-dialog [data-doc-slack][target=_blank]")
+    assert has_element?(view, "#doc-workspace-url[value$='#{workspace_path}']")
+    refute has_element?(view, "#doc-public-url")
+
+    view |> element("#toggle-public-doc-link") |> render_click()
+    token = Documentation.get_page(scope, page.id).public_token
+    public_path = "/shared/docs/#{token}"
+    assert has_element?(view, "#doc-public-url[value$='#{public_path}']")
+    assert html_response(get(build_conn(), public_path), 200) =~ "Public text"
+
+    other = setup_workspace(build_conn())
+    assert {:error, :unavailable} = Documentation.set_public_link(other.scope, page, true)
+    view |> element("#toggle-public-doc-link") |> render_click()
+    assert response(get(build_conn(), public_path), 404) =~ "unavailable"
+  end
+
+  test "members receive a private chat link and cannot enable public access", %{
+    conn: conn,
+    scope: scope
+  } do
+    teammate = Devloom.AccountsFixtures.user_fixture()
+    {:ok, _, token} = Devloom.Workspaces.create_invitation(scope, %{email: teammate.email})
+    user_scope = Devloom.Accounts.Scope.for_user(teammate)
+    {:ok, _} = Devloom.Workspaces.accept_invitation(user_scope, token)
+
+    {:ok, page} = Documentation.save(scope, %Page{}, %{title: "Team guide"})
+    workspace_path = "/workspaces/#{scope.workspace.id}"
+    page_path = "#{workspace_path}/docs/#{page.id}"
+    {:ok, view, _} = live(conn, page_path)
+    view |> form("#doc-share-member", member: teammate.email) |> render_submit()
+    assert has_element?(view, "#doc-share-dialog [role=status]", "Link sent")
+
+    teammate_conn = log_in_user(build_conn(), teammate)
+    {:ok, chat, _} = live(teammate_conn, "#{workspace_path}/chat/direct/#{scope.user.id}")
+    assert has_element?(chat, "a[href='#{page_path}']", "Open shared documentation page")
+
+    {:ok, reader, _} = live(teammate_conn, page_path)
+    refute has_element?(reader, "#toggle-public-doc-link")
+    assert render_click(reader, "public_link", %{"enabled" => "true"}) =~ "could not be updated"
+    assert is_nil(Documentation.get_page(scope, page.id).public_token)
+  end
+
   test "a page link cannot be read or edited from another workspace", %{conn: conn, scope: scope} do
     other = setup_workspace(build_conn())
     {:ok, page} = Documentation.save(other.scope, %Page{}, %{title: "Private notes"})

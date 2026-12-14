@@ -29,12 +29,14 @@ import {ChatScroll, ChatComposer, ChatTimestamp} from "./chat"
 import {initializeSidebar} from "./sidebar"
 import {MentionPicker} from "./mention_picker"
 import {initializeCodeCopy} from "./documentation_code"
+import {initializeDocumentationSharing} from "./documentation_sharing"
 import {Whiteboard} from "./whiteboard"
 import {MeetingBanner, MeetingRoom} from "./meeting_room"
 import topbar from "../vendor/topbar"
 
 initializeSidebar()
 initializeCodeCopy()
+initializeDocumentationSharing()
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {

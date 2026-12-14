@@ -585,7 +585,14 @@ defmodule DevloomWeb.ChatLive do
                       <div class="chat-message-meta">
                         <strong>{message.sender_name}</strong>
                       </div>
-                      <p class="chat-message-body">{message.body}</p>
+                      <p class="chat-message-body">
+                        <%= case Regex.run(~r/\AShared a documentation page: (\/workspaces\/\d+\/docs\/\d+)\z/, message.body) do %>
+                          <% [_, path] -> %>
+                            <.link href={path} class="text-blue-700 underline">Open shared documentation page</.link>
+                          <% _ -> %>
+                            {message.body}
+                        <% end %>
+                      </p>
                       <time
                         id={"#{dom_id}-time"}
                         class="chat-message-time"

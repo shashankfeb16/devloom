@@ -1,21 +1,23 @@
-import {Fragment, Schema, Slice} from "prosemirror-model"
+import {DOMParser as ProseMirrorDOMParser, Fragment, Schema, Slice} from "prosemirror-model"
 import {EditorState, NodeSelection, Selection, TextSelection} from "prosemirror-state"
 import {EditorView} from "prosemirror-view"
 import {history, undo, redo} from "prosemirror-history"
 import {keymap} from "prosemirror-keymap"
 import {baseKeymap, setBlockType, splitBlockAs, toggleMark} from "prosemirror-commands"
 import {bindDocumentationAppearance} from "./documentation_appearance"
-import {acceptsImage, documentURL, normalizeDocumentationHTML, publicImageURL} from "./documentation_paste"
+import {acceptsImage, documentationLink, documentURL, normalizeDocumentationHTML, publicImageURL} from "./documentation_paste"
 import {formatDocumentationCode} from "./documentation_format"
 
 const formatTags = {italic: "em", underline: "u", strike: "s", code: "code", sub: "sub", sup: "sup"}
 const formats = [["strong", "**", "**"], ...Object.entries(formatTags).map(([name, tag]) => [name, `<${tag}>`, `</${tag}>`])]
 const storedLink = /<a href="([^"\n]+)">([^\n]*?)<\/a>/
-const markdownLink = /(?<!!)\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/
+const markdownLink = /(?<!!)\[([^\]\n]+)\]\(((?:https?:\/\/|#)[^\s)]+)\)/
 const inlineParts = [
   /<a href="[^"\n]+">[^\n]*?<\/a>/.source,
-  /(?<!!)\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/.source,
+  markdownLink.source,
+  /<br>/.source,
   /\*\*[^*\n]+\*\*/.source,
+  /(?<!\w)__[^_\n]+__(?!\w)/.source,
   /(?<!\*)\*[^*\n]+\*(?!\*)/.source,
   /\x60[^\x60\n]+\x60/.source,
   ...Object.values(formatTags).map(tag => `<${tag}>.*?</${tag}>`),
@@ -52,6 +54,8 @@ const schema = new Schema({
   nodes: {
     doc: {content: "block+"},
     paragraph: line("p", ["p"]),
+    hard_break: {inline: true, group: "inline", selectable: false,
+      parseDOM: [{tag: "br"}], toDOM: () => ["br"]},
     heading: {
       ...line("h3", []),
       attrs: {level: {default: 3}},
@@ -99,12 +103,16 @@ const schema = new Schema({
       attrs: {href: {}},
       inclusive: false,
       parseDOM: [{tag: "a[href]", getAttrs: element => {
-        const href = documentURL(element.getAttribute("href"))
+        const href = documentationLink(element.getAttribute("href"))
         return href ? {href} : false
       }}],
-      toDOM: mark => ["a", {href: mark.attrs.href, target: "_blank", rel: "noopener noreferrer"}, 0]
+      toDOM: mark => ["a", mark.attrs.href.startsWith("#")
+        ? {href: mark.attrs.href}
+        : {href: mark.attrs.href, target: "_blank", rel: "noopener noreferrer"}, 0]
     },
-    strong: {parseDOM: [{tag: "strong"}, {tag: "b"}], toDOM: () => ["strong", 0]},
+    strong: {parseDOM: [{tag: "strong"}, {tag: "b"}, {
+      style: "font-weight", getAttrs: weight => /^(?:bold|bolder|[6-9]\d{2})$/.test(weight) ? null : false
+    }], toDOM: () => ["strong", 0]},
     ...Object.fromEntries(Object.entries(formatTags).map(([name, tag]) => [
       name, {parseDOM: [{tag}], toDOM: () => [tag, 0], excludes: name === "sub" || name === "sup" ? "sub sup" : name}
     ]))
@@ -113,12 +121,16 @@ const schema = new Schema({
 
 function readInline(value, marks = []) {
   return value.split(inlinePattern).filter(Boolean).flatMap(part => {
+    if (part === "<br>") return schema.nodes.hard_break.create()
+    if (/^__[^_\n]+__$/.test(part)) {
+      return readInline(part.slice(2, -2), [...marks, schema.mark("strong")])
+    }
     const stored = part.match(storedLink)
     const markdown = !stored && part.match(markdownLink)
     if (stored?.[0] === part || markdown?.[0] === part) {
       let href = null
       try {
-        href = documentURL(stored ? decodeURIComponent(stored[1]) : markdown[2])
+        href = documentationLink(stored ? decodeURIComponent(stored[1]) : markdown[2])
       } catch {
         // An invalid encoded link is left as text.
       }
@@ -209,6 +221,10 @@ function readBody(body) {
 function writeInline(block) {
   let value = ""
   block.forEach(text => {
+    if (text.type === schema.nodes.hard_break) {
+      value += "<br>"
+      return
+    }
     let part = text.type === schema.nodes.mention ? text.type.spec.leafText(text) : text.text
     for (const [name, open, close] of formats) {
       if (schema.marks[name].isInSet(text.marks)) part = open + part + close
@@ -261,6 +277,11 @@ function addImageEdges(tr) {
   if (tr.doc.firstChild?.type === doc_image) tr.insert(0, paragraph.create())
   if (tr.doc.lastChild?.type === doc_image) tr.insert(tr.doc.content.size, paragraph.create())
   return tr
+}
+
+function isEmptyDraft(doc) {
+  return doc.children.every(block =>
+    block.type === schema.nodes.paragraph && !block.content.size)
 }
 
 function numberedCodeView(node) {
@@ -365,6 +386,7 @@ export const MentionPicker = {
   mounted() {
     const form = this.el.closest("form")
     const source = form.querySelector("input[name='page[body]']")
+    const title = form.querySelector("input[name='page[title]']")
     const toolbar = form.querySelector("#doc-mention-tools")
     const matches = form.querySelector("#doc-mention-matches")
     const members = toolbar.querySelector("[data-members]")
@@ -374,8 +396,6 @@ export const MentionPicker = {
     const savedImages = JSON.parse(this.el.dataset.inlineImages || "{}")
     const localImages = new Map()
     this.localImages = localImages
-    let pendingClipboard = []
-    let clipboardImages = []
     const writing = this.el.parentElement
     const controls = writing.querySelector("#doc-block-controls")
     const blockMenu = writing.querySelector("#doc-block-menu")
@@ -702,6 +722,98 @@ export const MentionPicker = {
         matches.style.top = `${caret.top - area.top - matches.offsetHeight - 6}px`
       }
     }
+    const pasteDocument = (editor, event) => {
+      const clipboard = event.clipboardData
+      if (!clipboard) return false
+
+      const plain = clipboard.getData("text/plain")
+      const html = event.shiftKey ? "" : clipboard.getData("text/html")
+      const files = Array.from(clipboard.files)
+      if (!files.length) {
+        for (const item of clipboard.items) {
+          const file = item.kind === "file" && item.getAsFile()
+          if (file) files.push(file)
+        }
+      }
+      const imageFiles = files.filter(file => file.type.startsWith("image/"))
+      if (editor.state.selection.$from.parent.type.spec.code && plain) return false
+
+      event.preventDefault()
+      imageStatus.textContent = ""
+      const prepared = []
+      const stage = (file, alt) => {
+        const image = prepareImage(file, alt)
+        if (image) prepared.push(image)
+        return image?.key
+      }
+
+      let content = Fragment.empty
+      if (html) {
+        try {
+          const template = document.createElement("template")
+          template.innerHTML = normalizeDocumentationHTML(html, stage,
+            key => localImages.has(key) || Boolean(savedImages[key]),
+            () => {
+              imageStatus.textContent = "Some images weren’t on the clipboard. Upload them separately or copy the image itself."
+            }, () => imageFiles.shift())
+          const markdown = /^(?:#{1,6} |[\x60]{3,}|[ \t]*\d+\. |[ \t]*[-*] )/m
+          const formatted = template.content.querySelector("h1,h2,h3,h4,h5,h6,a,pre,table,figure,.dl-numbered,.dl-bullet")
+          if (formatted || !markdown.test(plain)) {
+            content = ProseMirrorDOMParser.fromSchema(schema).parse(template.content).content
+          }
+        } catch {
+          imageStatus.textContent = "Rich formatting could not be read. Pasted the available text instead."
+        }
+      }
+      if (plain && (!content.size || (content.childCount === 1 &&
+          content.firstChild.type === schema.nodes.paragraph && !content.firstChild.content.size))) {
+        content = readBody(plain).content
+      }
+
+      const images = imageFiles.map(file => stage(file)).filter(Boolean)
+        .map(key => schema.nodes.doc_image.create({key}))
+      if (images.length) {
+        if (!plain && content.childCount === 1 && !content.firstChild.content.size &&
+            content.firstChild.type === schema.nodes.paragraph) content = Fragment.empty
+        content = content.append(Fragment.fromArray(images))
+      }
+      if (!content.size || (!plain && !images.length && content.childCount === 1 &&
+          content.firstChild.type === schema.nodes.paragraph && !content.firstChild.content.size)) {
+        if (!imageStatus.textContent) imageStatus.textContent = "No text or supported images were available to paste."
+        return true
+      }
+
+      const {state} = editor
+      const firstBlock = content.firstChild
+      const firstLine = firstBlock.textContent.trim()
+      const isDocument = content.childCount > 1 && firstBlock.type === schema.nodes.paragraph
+      if (title && !title.value.trim() && isEmptyDraft(state.doc) && firstLine &&
+          (firstBlock.type === schema.nodes.heading || (isDocument && firstLine.length <= 160))) {
+        title.value = Array.from(firstLine).slice(0, 160).join("")
+      }
+      const {$from} = state.selection
+      const singleParagraph = content.childCount === 1 && content.firstChild.type === schema.nodes.paragraph
+      const open = singleParagraph ? 1 : 0
+      const tr = state.tr
+      if (!singleParagraph && ($from.depth > 1 || $from.parent.type.spec.code)) {
+        tr.insert($from.after(1), content)
+      } else {
+        tr.replaceSelection(new Slice(content, open, open))
+      }
+      if (!tr.docChanged) return true
+
+      const insertedKeys = new Set()
+      tr.doc.descendants(node => {
+        if (node.type === schema.nodes.doc_image) insertedKeys.add(node.attrs.key)
+      })
+      editor.dispatch(addImageEdges(tr).setMeta("paste", true).setMeta("uiEvent", "paste").scrollIntoView())
+      const uploads = prepared.filter(image => insertedKeys.has(image.key)).map(image => image.upload)
+      if (uploads.length) this.upload("images", uploads)
+
+      clearTimeout(this.formatTimer)
+      this.formatTimer = setTimeout(formatCodeBlocks, 0)
+      return true
+    }
     const editorState = EditorState.create({schema, doc: readBody(source.value), plugins: [history(), keymap(shortcuts), keymap(baseKeymap)]})
     view = new EditorView(this.el, {
       state: editorState.apply(addImageEdges(editorState.tr).setMeta("addToHistory", false)),
@@ -738,50 +850,8 @@ export const MentionPicker = {
           return {dom}
         }
       },
-      clipboardTextParser: text => Slice.maxOpen(readBody(text).content),
       handleDOMEvents: {
-        paste: (_view, event) => {
-          imageStatus.textContent = ""
-          clipboardImages = Array.from(event.clipboardData?.files || []).filter(acceptsImage)
-          clearTimeout(this.formatTimer)
-          this.formatTimer = setTimeout(formatCodeBlocks, 0)
-          return false
-        }
-      },
-      transformPastedHTML: html => {
-        pendingClipboard = []
-        return normalizeDocumentationHTML(html, (file, alt) => {
-          const prepared = prepareImage(file, alt)
-          if (prepared) pendingClipboard.push(prepared)
-          return prepared?.key
-        }, key => localImages.has(key) || Boolean(savedImages[key]), () => {
-          imageStatus.textContent = "An image wasn’t available on the clipboard. Copy the image itself or upload the file to insert it."
-        }, () => clipboardImages.shift())
-      },
-      handlePaste: (_view, event, slice) => {
-        const clipboard = event.clipboardData
-        const html = clipboard?.getData("text/html")
-        const embedded = html ? pendingClipboard : []
-        pendingClipboard = []
-        clipboardImages = []
-        const files = Array.from(clipboard?.files || []).filter(file => file.type.startsWith("image/"))
-        if (!embedded.length && files.length && !slice.content.textBetween(0, slice.content.size).trim()) {
-          insertImages(files)
-          return true
-        }
-        const {$from} = view.state.selection
-        const opensWithBlock = $from.depth === 1 && !$from.parent.content.size &&
-          slice.content.firstChild?.isBlock && slice.content.firstChild.type !== schema.nodes.paragraph
-        if (embedded.length || opensWithBlock) {
-          const content = opensWithBlock ? new Slice(slice.content, 0, 0) : slice
-          const tr = view.state.tr.replaceSelection(content)
-          view.dispatch(addImageEdges(tr).scrollIntoView())
-          if (embedded.length) this.upload("images", embedded.map(image => image.upload))
-          return true
-        }
-        if (!files.length || html) return false
-        insertImages(files)
-        return true
+        paste: pasteDocument
       },
       handleDrop: (_view, event, _slice, moved) => {
         if (moved || !event.dataTransfer?.files.length) return false
@@ -833,6 +903,18 @@ export const MentionPicker = {
     formatCodeBlocks()
     this.listeners = new AbortController()
     const options = {signal: this.listeners.signal}
+    form.addEventListener("submit", () => {
+      source.value = writeBody(view.state.doc)
+    }, {...options, capture: true})
+    document.addEventListener("paste", event => {
+      if (event.defaultPrevented || !isEmptyDraft(view.state.doc) || !event.clipboardData) return
+      const target = event.target
+      const pageHasFocus = target === document.body || target === document.documentElement ||
+        (form.contains(target) && !target.closest("input,textarea,select,button,a,[contenteditable]"))
+      const titleHasDocument = target === title && !title.value.trim() &&
+        /\S[^\r\n]*\r?\n\s*\S/.test(event.clipboardData.getData("text/plain"))
+      if ((pageHasFocus || titleHasDocument) && pasteDocument(view, event)) view.focus()
+    }, options)
     bodyImageInput.addEventListener("change", () => {
       if (bodyImageInput.files.length) insertImages(Array.from(bodyImageInput.files))
       bodyImageInput.value = ""
@@ -1011,12 +1093,8 @@ export const MentionPicker = {
         command(button.dataset.command)
       }
       if (button?.dataset.content) insert(button.dataset.content, null, true)
-      if (button?.matches("[data-share],[data-copy-link]")) {
+      if (button?.matches("[data-copy-link]")) {
         try {
-          if (button.hasAttribute("data-share") && navigator.share) {
-            await navigator.share({url: location.href})
-            return
-          }
           await navigator.clipboard.writeText(location.href)
           const status = form.querySelector("[data-copy-status]")
           status.textContent = "Page link copied"

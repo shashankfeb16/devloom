@@ -2,6 +2,7 @@ defmodule DevloomWeb.DocumentationLive do
   use DevloomWeb, :live_view
 
   alias Devloom.Documentation
+  alias Devloom.DirectMessages
   alias Devloom.Documentation.{Page, Templates}
   alias DevloomWeb.DocumentationGallery
 
@@ -159,6 +160,7 @@ defmodule DevloomWeb.DocumentationLive do
         removed: [],
         images: if(page, do: Documentation.list_images(scope, page.id), else: []),
         query: "",
+        share_feedback: nil,
         preview: nil,
         page_title:
           if(socket.assigns.live_action == :templates, do: "Templates", else: "Documentation")
@@ -190,6 +192,47 @@ defmodule DevloomWeb.DocumentationLive do
   end
 
   @impl true
+  def handle_event("share_with_member", %{"member" => recipient}, socket) do
+    %{current_scope: scope, page: page, members: members} = socket.assigns
+    recipient = String.trim(recipient)
+
+    member =
+      Enum.find(members, fn member ->
+        member.user.id != scope.user.id and
+          String.downcase(member.user.email) == String.downcase(recipient)
+      end)
+
+    with %Page{id: id} when is_integer(id) <- page,
+         %Page{} <- Documentation.get_page(scope, id),
+         %{user: user} <- member,
+         {:ok, conversation} <- DirectMessages.open_conversation(scope, user.id),
+         {:ok, _} <-
+           DirectMessages.create_message(scope, conversation, %{
+             body:
+               "Shared a documentation page: #{~p"/workspaces/#{scope.workspace.id}/docs/#{id}"}",
+             client_ref: Ecto.UUID.generate()
+           }) do
+      {:noreply, assign(socket, share_feedback: "Link sent to #{user.name} in Devloom chat.")}
+    else
+      _ ->
+        {:noreply,
+         assign(socket, share_feedback: "Choose a workspace member by email to send the link.")}
+    end
+  end
+
+  def handle_event("public_link", %{"enabled" => enabled}, socket)
+      when enabled in ["true", "false"] do
+    %{current_scope: scope, page: page} = socket.assigns
+
+    with %Page{id: id} when is_integer(id) <- page,
+         {:ok, token} <- Documentation.set_public_link(scope, page, enabled == "true") do
+      feedback = if token, do: "Public link enabled.", else: "Public link revoked."
+      {:noreply, assign(socket, page: %{page | public_token: token}, share_feedback: feedback)}
+    else
+      _ -> {:noreply, assign(socket, share_feedback: "Public link could not be updated.")}
+    end
+  end
+
   def handle_event("search", %{"q" => query}, socket),
     do: {:noreply, assign(socket, query: query)}
 
@@ -475,6 +518,10 @@ defmodule DevloomWeb.DocumentationLive do
            images: Documentation.list_images(scope, page.id)
          )}
 
+      page && page.id ->
+        current = Documentation.get_page(scope, page.id)
+        {:noreply, assign(socket, page: %{page | public_token: current && current.public_token})}
+
       true ->
         {:noreply, socket}
     end
@@ -485,7 +532,7 @@ defmodule DevloomWeb.DocumentationLive do
       {:noreply,
        assign(socket, members: Devloom.Workspaces.list_members(socket.assigns.current_scope))}
 
-  defp written_body(assigns) do
+  def written_body(assigns) do
     groups = blocks(assigns.body)
 
     headings =
@@ -493,9 +540,23 @@ defmodule DevloomWeb.DocumentationLive do
           {{:heading, {_, title}}, index} <- Enum.with_index(group),
           do: {"doc-heading-#{group_index}-#{index}", title}
 
+    heading_anchors =
+      headings
+      |> Enum.reduce(%{}, fn {id, title}, anchors ->
+        slug =
+          title
+          |> String.replace(~r/<[^>]*>/u, "")
+          |> String.downcase()
+          |> String.replace(~r/[^\p{L}\p{N}]+/u, "-")
+          |> String.trim("-")
+
+        if slug == "", do: anchors, else: Map.put_new(anchors, slug, id)
+      end)
+      |> Map.new(fn {slug, id} -> {id, "doc-section-" <> slug} end)
+
     assigns =
       assigns
-      |> assign(groups: groups, headings: headings)
+      |> assign(groups: groups, headings: headings, heading_anchors: heading_anchors)
       |> assign_new(:inline_images, fn -> %{} end)
 
     ~H"""
@@ -508,6 +569,13 @@ defmodule DevloomWeb.DocumentationLive do
               tag_name={"h#{level}"}
               id={"doc-heading-#{group_index}-#{index}"}
             >
+              <% anchor = @heading_anchors["doc-heading-#{group_index}-#{index}"] %>
+              <span
+                :if={anchor}
+                id={anchor}
+                class="dl-heading-anchor"
+                aria-hidden="true"
+              ></span>
               <.mention_text text={line} members={@members} />
             </.dynamic_tag>
           <% :code -> %>
@@ -597,15 +665,20 @@ defmodule DevloomWeb.DocumentationLive do
   end
 
   @inline_tags ~w(em u s code sub sup)
+  @bare_url String.trim(~S"""
+            (?<![\w@])https?://(?:[^\s<>"'\x60*()[\]{}]|\([^()\s<>"'\x60*]+\))+(?<![.,;:!?])
+            """)
   @inline_format Regex.compile!(
                    Enum.join(
                      [
                        ~S|<a href="[^"\n]+">[^\n]*?</a>|,
-                       ~S|(?<!!)\[[^\]\n]+\]\(https?://[^\s)]+\)|,
+                       ~S'(?<!!)\[[^\]\n]+\]\((?:https?://|\x23)[^\s)]+\)',
+                       "<br>",
                        ~S(\*\*[^*\n]+\*\*),
+                       ~S|(?<!\w)__[^_\n]+__(?!\w)|,
                        ~S|(?<!\*)\*[^*\n]+\*(?!\*)|,
                        ~S(\x60[^\x60\n]+\x60)
-                       | Enum.map(@inline_tags, &"<#{&1}>.*?</#{&1}>")
+                       | Enum.map(@inline_tags, &"<#{&1}>.*?</#{&1}>") ++ [@bare_url]
                      ],
                      "|"
                    ),
@@ -629,7 +702,7 @@ defmodule DevloomWeb.DocumentationLive do
               &(String.starts_with?(part, "<#{&1}>") and String.ends_with?(part, "</#{&1}>"))
             )
 
-          {tag, part, inline_link(part)}
+          {tag, part, inline_link(part, assigns.allow_links)}
         end)
       )
 
@@ -637,14 +710,16 @@ defmodule DevloomWeb.DocumentationLive do
     <%= for {tag, part, link} <- @parts do %>
       <%= cond do %>
         <% link && @allow_links -> %>
-          <a href={link.href} target="_blank" rel="noopener noreferrer"><.mention_text
+          <a href={link.href} target={link.target} rel={link.target && "noopener noreferrer"}><.mention_text
             text={link.label}
             members={@members}
             allow_links={false}
           /></a>
         <% link -> %>
           <.mention_text text={link.label} members={@members} allow_links={false} />
-        <% String.length(part) > 4 and String.starts_with?(part,"**") and String.ends_with?(part,"**") -> %>
+        <% part == "<br>" -> %>
+          <br />
+        <% Regex.match?(~r/^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)$/, part) -> %>
           <strong><.mention_text
             text={String.slice(part, 2..-3//1)}
             members={@members}
@@ -658,6 +733,8 @@ defmodule DevloomWeb.DocumentationLive do
           /></em>
         <% Regex.match?(~r/^\x60[^\x60\n]+\x60$/, part) -> %>
           <code>{String.slice(part, 1..-2//1)}</code>
+        <% tag == "code" -> %>
+          <code>{String.slice(part, 6..-8//1)}</code>
         <% tag -> %>
           <.dynamic_tag tag_name={tag}>
             <.mention_text
@@ -673,16 +750,27 @@ defmodule DevloomWeb.DocumentationLive do
     """
   end
 
-  defp inline_link(part) do
+  defp inline_link(part, allow_links) do
     case Regex.run(~r/^<a href="([^"\n]+)">([^\n]*?)<\/a>$/, part) do
       [_, href, label] ->
         link_target(URI.decode(href), label)
 
       _ ->
-        case Regex.run(~r/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/, part) do
-          [_, label, href] -> link_target(href, label)
-          _ -> nil
+        case Regex.run(~r/^\[([^\]\n]+)\]\(((?:https?:\/\/|\x23)[^\s)]+)\)$/, part) do
+          [_, label, href] ->
+            link_target(href, label)
+
+          _ ->
+            if allow_links and String.starts_with?(part, ["http://", "https://"]),
+              do: link_target(part, part)
         end
+    end
+  end
+
+  defp link_target("#" <> fragment, label) do
+    if Regex.match?(~r/\A[\p{L}\p{N}_-]{1,200}\z/u, fragment) do
+      slug = fragment |> String.downcase() |> String.replace(~r/[_-]+/, "-") |> String.trim("-")
+      %{href: "#doc-section-" <> slug, label: label, target: nil}
     end
   end
 
@@ -690,7 +778,7 @@ defmodule DevloomWeb.DocumentationLive do
     with true <- byte_size(href) <= 2048 and String.valid?(href),
          {:ok, %URI{scheme: scheme, host: host, userinfo: nil}}
          when scheme in ["http", "https"] and host not in [nil, ""] <- URI.new(href) do
-      %{href: href, label: label}
+      %{href: href, label: label, target: "_blank"}
     else
       _ -> nil
     end
@@ -730,7 +818,7 @@ defmodule DevloomWeb.DocumentationLive do
 
   defp blocks(body) do
     body
-    |> String.split(~r/\R/)
+    |> String.split(~r/\R/u)
     |> document_lines([])
     |> Enum.reject(&match?({:table_separator, _}, &1))
     |> Enum.chunk_by(fn {kind, _} -> kind end)
